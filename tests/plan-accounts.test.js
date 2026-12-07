@@ -118,8 +118,10 @@ test("yearly expense: next due month and status across the year", () => {
   assert.equal(yearlyStatus({ ...marchamo, paid_year: 2026 }, at("2026-12-10")).status, "paid");
   const jan = { month_of_year: 1, paid_year: 2026 };
   assert.deepEqual(yearlyStatus(jan, at("2026-12-10")), { due: "2027-01-01", days: 22, status: "soon" });
-  assert.equal(yearlyStatus({ month_of_year: 6 }, at("2026-12-10")).status, "late");
-  assert.equal(yearlyStatus({ month_of_year: 6 }, at("2027-01-10")).status, "upcoming", "a new year starts over");
+  assert.deepEqual(yearlyStatus({ month_of_year: 11 }, at("2026-12-10")), { due: "2026-11-01", days: -39, status: "late" });
+  assert.equal(yearlyStatus({ month_of_year: 12 }, at("2027-01-10")).status, "late", "late across the year end");
+  assert.equal(yearlyStatus({ month_of_year: 12, paid_year: 2026 }, at("2027-01-10")).status, "upcoming");
+  assert.deepEqual(yearlyStatus({ month_of_year: 6 }, at("2026-12-10")), { due: "2027-06-01", days: 173, status: "upcoming" }, "after a month it rolls to next year");
 });
 
 test("card cycle: cut-off, due date, spending since the cut-off and the statement", () => {

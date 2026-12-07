@@ -62,7 +62,7 @@ The account where the pot's money is. It is only shown; the pot's balance is sti
 `name`, `amount_minor`, `currency`, `month_of_year` (1 to 12), `owner`, `category_ids` (optional), `paid_year`, `note`.
 
 - **Set-aside per month:** amount divided by 12, per currency. It shows in the plan's close.
-- **Status:** `paid` (paid this year); `this_month`; `soon` (due within 60 days); `upcoming`. A month that passed unpaid is `late` until the end of that year.
+- **Status:** `this_month`; `paid` (the next one is already paid); `soon` (due within 60 days); `upcoming`. Unpaid, it is `late` during the month after its month; then it rolls to next year, so an item added late in the year is not shown as late for months.
 - **Paid** is checked off by hand. When the item has categories, the plan also shows the spending of its month in them.
 
 ## Math (`public/insights.js`, `HarinaKit/MoneyTools.swift`, same rules and tests)

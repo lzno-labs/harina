@@ -155,7 +155,7 @@
     "suggestions": "Sugerencias para agregar"
   },
   "accounts": {
-    "title": "Tarjetas y cuentas",
+    "title": "Cuentas y tarjetas",
     "add": "Agregar cuenta",
     "name": "Nombre de la cuenta",
     "card": "Tarjeta que reporta el atajo (opcional)",
@@ -163,7 +163,27 @@
     "confirmDelete": "¿Borrar la cuenta «{name}»? Los movimientos quedan sin cuenta.",
     "cardShort": "Tarjeta en Wallet (opcional)",
     "edit": "Editar cuenta",
-    "needName": "Ponle un nombre a la cuenta."
+    "needName": "Ponle un nombre a la cuenta.",
+    "kind": "Tipo",
+    "kinds": {
+      "account": "Cuenta",
+      "card": "Tarjeta de crédito",
+      "cash": "Efectivo",
+      "loan": "Préstamo o hipoteca"
+    },
+    "owner": "De quién (opcional)",
+    "note": "Para qué es (opcional)",
+    "balance": "Saldo (opcional)",
+    "balanceIn": "Saldo en {currency}",
+    "balanceHint": "El saldo del estado de cuenta. En tarjetas y préstamos es lo que debes.",
+    "balanceOn": "Fecha del saldo",
+    "asOf": "{amount} al {day}",
+    "closingDay": "Día de corte",
+    "dueDay": "Día de pago",
+    "cycleHint": "Con el día de corte y el de pago, Harina te avisa antes de que venza la tarjeta.",
+    "rate": "Tasa anual (%)",
+    "payment": "Cuota mensual",
+    "extra": "Abono extra por mes (opcional)"
   },
   "devices": {
     "title": "iPhone vinculados",
@@ -487,7 +507,11 @@
     "edit": "Editar bolsa",
     "needName": "Ponle un nombre a la bolsa.",
     "badGoal": "La meta debe ser un monto, por ejemplo 400000.",
-    "currencyLocked": "La moneda no se puede cambiar porque la bolsa ya tiene movimientos."
+    "currencyLocked": "La moneda no se puede cambiar porque la bolsa ya tiene movimientos.",
+    "account": "Cuenta donde está la plata (opcional)",
+    "noAccount": "Ninguna",
+    "accountHint": "Solo para recordarte dónde está. El saldo de la bolsa sigue siendo lo que depositas y retiras.",
+    "inAccount": "En {name}"
   },
   "reminders": {
     "title": "Recordatorios",
@@ -523,5 +547,77 @@
     "potText": "Una bolsa de ahorro con meta te muestra cuánto llevas. Pasar plata ahí no cuenta como gasto.",
     "potCreate": "Crear un ahorro",
     "notNow": "Ahora no"
+  },
+  "cards": {
+    "pay": "Pagar {name}",
+    "statement": "estado: {amount}",
+    "spent": "llevas {amount}"
+  },
+  "loans": {
+    "title": "Deudas",
+    "lump": "Simular un abono único (opcional)",
+    "needData": "Pon el saldo, la tasa y la cuota para ver cuándo terminas.",
+    "never": "Con esta cuota no alcanza para cubrir los intereses.",
+    "payoff": "Terminas en {month} ({months} meses)",
+    "interest": "Intereses que faltan: {amount}",
+    "saves": "El abono te ahorra {months} meses y {amount} de intereses.",
+    "estimate": "Es un cálculo aproximado con tu tasa y tu cuota; el banco tiene la cifra exacta.",
+    "badRate": "La tasa va de 0 a 100, por ejemplo 8,14."
+  },
+  "plan": {
+    "title": "Plan del mes",
+    "titleMonth": "Plan de {month}",
+    "subtitle": "Lo que esperas ganar y gastar",
+    "spentOfPlanned": "Gastado de lo planeado",
+    "plannedClose": "Cierre planeado",
+    "actualClose": "Cierre real",
+    "closeIn": "Cierre en {currency}",
+    "closeDetail": "Ingresos {income} menos gastos {expense} menos apartado {aside}",
+    "actualDetail": "Real: {close} · Sin plan: {unplanned}",
+    "done": "Listo",
+    "actual": "real {amount}",
+    "income": "Ingresos",
+    "priority": {
+      "1": "Esencial",
+      "2": "Familia",
+      "3": "Gustos",
+      "4": "Otros"
+    },
+    "priorityLabel": "Prioridad",
+    "setAside": "Apartar para gastos anuales",
+    "setAsideHint": "Lo que toca guardar cada mes para pagarlos sin sustos.",
+    "emptyTitle": "Este mes no tiene plan",
+    "empty": "Agrega lo que esperas ganar y gastar, con su prioridad. El mes siguiente lo copias con un toque.",
+    "emptyCopy": "Este mes no tiene plan. ¿Copias el de {month}?",
+    "copy": "Copiar de {month}",
+    "addExpense": "Agregar gasto",
+    "addIncome": "Agregar ingreso",
+    "hint": "Si una línea tiene categorías, Harina calcula lo real con tus movimientos. Si no, márcala como lista cuando la pagues.",
+    "new": "Nueva línea del plan",
+    "edit": "Editar línea del plan",
+    "name": "Nombre, por ejemplo «Súper» o «Salario»",
+    "kind": "Tipo",
+    "categories": "Categorías (opcional)",
+    "categoriesHint": "Para calcular cuánto llevas gastado en esta línea.",
+    "needName": "Ponle un nombre a la línea.",
+    "confirmDelete": "¿Borrar «{name}» del plan?"
+  },
+  "yearly": {
+    "title": "Gastos anuales",
+    "new": "Nuevo gasto anual",
+    "edit": "Editar gasto anual",
+    "create": "Agregar gasto anual",
+    "name": "Nombre, por ejemplo «Marchamo»",
+    "month": "Mes en que se paga",
+    "paidThisYear": "Ya lo pagué",
+    "paid": "Pagado",
+    "thisMonth": "Este mes",
+    "late": "Atrasado",
+    "inMonth": "En {month}",
+    "empty": "Todavía no tienes gastos anuales.",
+    "hint": "Pagos de una vez al año, como el marchamo, el seguro o la matrícula. Harina te dice cuánto apartar cada mes y te avisa antes.",
+    "needName": "Ponle un nombre al gasto.",
+    "confirmDelete": "¿Borrar el gasto anual «{name}»?",
+    "paidHint": "Marca el pago más cercano: el de este mes, el atrasado o el que viene."
   }
 }

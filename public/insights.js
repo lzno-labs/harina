@@ -399,21 +399,29 @@ export function copyPlan(lines, month, newId) {
 }
 
 /**
- * Next due month of a yearly expense (its first day), days until then and status: paid (this year's
- * is paid and its month has not passed), this_month, late (passed this year unpaid), soon (60 days)
- * or upcoming.
+ * Next due month of a yearly expense (its first day), days until then and status: this_month, paid
+ * (the next one is already paid), late (its month was last month and it is not paid; after that it
+ * rolls to next year), soon (60 days) or upcoming.
  */
 export function yearlyStatus(item, now = new Date()) {
   const today = startOfDay(now);
   const y = today.getFullYear();
   const m = today.getMonth() + 1;
-  const paid = (item.paid_year ?? 0) >= y;
-  let dueYear = y;
+  const paidYear = item.paid_year ?? 0;
+  const prevMonth = m === 1 ? 12 : m - 1;
+  const prevYear = m === 1 ? y - 1 : y;
+  let dueYear;
   let status;
-  if (paid && item.month_of_year >= m) status = "paid";
-  else if (paid) dueYear = y + 1;
-  else if (item.month_of_year === m) status = "this_month";
-  else if (item.month_of_year < m) status = "late";
+  if (item.month_of_year === m) {
+    dueYear = y;
+    status = paidYear >= y ? "paid" : "this_month";
+  } else if (item.month_of_year === prevMonth && paidYear < prevYear) {
+    dueYear = prevYear;
+    status = "late";
+  } else {
+    dueYear = item.month_of_year > m ? y : y + 1;
+    if (paidYear >= dueYear) status = "paid";
+  }
   const due = new Date(dueYear, item.month_of_year - 1, 1);
   const days = daysBetween(today, due);
   status ??= days <= 60 ? "soon" : "upcoming";
