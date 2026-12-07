@@ -7,12 +7,13 @@ import { formatMinor } from "./export.js";
 import { lookup } from "./locales.js";
 import { verifyAccessToken } from "./oauth.js";
 import { spacesOf } from "./people.js";
+import { DEFAULT_DAYS, IMPORT_KEY, importId, importKeys, LineError, maskCard, MAX_DAYS, MAX_LINES, normalizeLines, reconcile } from "./statements.js";
 import { push, ValidationError } from "./sync.js";
 
 export const MODERN_VERSIONS = ["2026-07-28"];
 export const LEGACY_VERSIONS = ["2025-11-25", "2025-06-18", "2025-03-26"];
 const VERSION_KEY = "io.modelcontextprotocol/protocolVersion";
-const SERVER_INFO = { name: "harina", version: "1.2.0" };
+const SERVER_INFO = { name: "harina", version: "1.3.0" };
 const LANG = "es";
 const t = (key) => lookup(LANG, key);
 
@@ -29,7 +30,7 @@ class RpcError extends Error {
 
 async function spacesFor(db, userId) {
   const s = await spacesOf(db, userId);
-  return { spaces: s.ids, personal: s.personal, userId };
+  return { spaces: s.ids, personal: s.personal, list: s.list, userId };
 }
 
 /** Rows of the connected person's spaces only (docs/adr/0006-people-and-spaces.md). */
@@ -64,6 +65,7 @@ function txOut(tx, cats, accounts) {
     category_id: tx.category_id,
     category_set_automatically: tx.category_auto === 1,
     account: accounts.get(tx.account_id)?.name ?? null,
+    card: tx.card ?? null,
     note: tx.note,
     source: tx.source,
     needs_review: Boolean(tx.needs_review) || (tx.kind === "expense" && !tx.category_id),
@@ -78,6 +80,30 @@ function findCategory(categories, value) {
   return categories.find((c) => merchantKey(categoryName(c)) === k) ?? null;
 }
 
+function findAccount(accounts, value) {
+  if (typeof value !== "string" || !value.trim()) return null;
+  const byId = accounts.find((a) => a.id === value);
+  if (byId) return byId;
+  const k = merchantKey(value);
+  return accounts.find((a) => merchantKey(a.name) === k) ?? accounts.find((a) => a.card && merchantKey(a.card) === k) ?? null;
+}
+
+/** The space a write goes to: its id or name, or the person's personal space. */
+function findSpace(who, value) {
+  if (value === undefined || value === null || value === "") return who.personal;
+  const k = merchantKey(String(value));
+  return who.list.find((s) => s.id === value || (s.name && merchantKey(s.name) === k))?.id ?? null;
+}
+
+const spaceOut = (s) => ({ id: s.id, name: s.name ?? null, kind: s.kind });
+
+/** A date (AAAA-MM-DD, kept at midday UTC so it stays the same day) or an ISO date and time. */
+function parseWhen(value) {
+  if (value === undefined || value === null || value === "") return new Date();
+  const d = /^\d{4}-\d{2}-\d{2}$/.test(value) ? new Date(`${value}T12:00:00Z`) : new Date(value);
+  return Number.isNaN(d.getTime()) ? null : d;
+}
+
 const toolError = (message) => ({ content: [{ type: "text", text: message }], isError: true });
 
 function result(data) {
@@ -85,6 +111,57 @@ function result(data) {
 }
 
 // ---------- tools ----------
+
+const MAX_BATCH = 100;
+
+const lineMessage = (e) => (e.index === null ? t(e.key) : `${t("mcp.errors.line")} ${e.index + 1}: ${t(e.key)}`);
+
+/** Movements added before from a statement, live or deleted, by id. */
+async function importedRows(db, spaces) {
+  const rows = await db.all(`SELECT id, deleted FROM transactions WHERE id LIKE 'st-%' AND space_id IN (${spaces.map(() => "?").join(",")})`, spaces);
+  return new Map(rows.map((r) => [r.id, r]));
+}
+
+/** Checks one movement to add and builds its row, or returns { error } for the person. */
+function buildTransaction(args, { cfg, who, categories, accounts }) {
+  const currency = args.currency ?? cfg.defaultCurrency;
+  if (currency !== "CRC" && currency !== "USD") return { error: t("mcp.errors.currency") };
+  const minor = parseAmount(String(args.amount ?? ""), currency);
+  if (minor === null || minor <= 0) return { error: t("mcp.errors.amount") };
+  let category = null;
+  if (args.category) {
+    category = findCategory(categories, args.category);
+    if (!category) return { error: `${t("mcp.errors.category")} ${categories.map(categoryName).join(", ")}` };
+  }
+  let account = null;
+  if (args.account) {
+    account = findAccount(accounts, args.account);
+    if (!account) return { error: `${t("mcp.errors.account")} ${accounts.map((a) => a.name).join(", ") || "-"}` };
+  }
+  const space = findSpace(who, args.space);
+  if (!space) return { error: `${t("mcp.errors.space")} ${who.list.map((s) => s.name ?? s.id).join(", ")}` };
+  const when = parseWhen(args.date);
+  if (!when) return { error: t("mcp.errors.date") };
+  const kind = args.kind ?? "expense";
+  if (kind !== "expense" && kind !== "income") return { error: t("mcp.errors.invalid") };
+  const text = (v, max) => (typeof v === "string" && v.trim() ? v.trim().slice(0, max) : null);
+  const tx = {
+    id: args.import_key ? importId(args.import_key) : crypto.randomUUID(),
+    space_id: space,
+    kind,
+    amount_minor: minor,
+    currency,
+    category_id: category?.id ?? null,
+    account_id: account?.id ?? null,
+    merchant: text(args.merchant, 200),
+    note: text(args.note, 1000),
+    card: maskCard(args.card),
+    source: "manual",
+    occurred_at: when.toISOString(),
+    updated_at: Date.now(),
+  };
+  return { tx, category };
+}
 
 const str = (key, extra = {}) => ({ type: "string", description: t(`mcp.params.${key}`), ...extra });
 
@@ -217,6 +294,119 @@ export const TOOLS = [
     },
   },
   {
+    name: "list_accounts",
+    scope: "harina.read",
+    inputSchema: { type: "object", properties: {}, additionalProperties: false },
+    async run({ db, who }) {
+      const { accounts } = await loadData(db, who);
+      return result({
+        accounts: accounts.map((a) => ({ id: a.id, name: a.name, card: a.card ?? null, space_id: a.space_id })),
+        spaces: who.list.map(spaceOut),
+      });
+    },
+  },
+  {
+    name: "reconcile_statement",
+    scope: "harina.read",
+    inputSchema: {
+      type: "object",
+      properties: {
+        lines: {
+          type: "array",
+          minItems: 1,
+          maxItems: MAX_LINES,
+          description: t("mcp.params.lines"),
+          items: {
+            type: "object",
+            properties: {
+              date: str("line_date", { pattern: "^\\d{4}-\\d{2}-\\d{2}$" }),
+              amount: str("line_amount"),
+              currency: str("currency", { enum: ["CRC", "USD"] }),
+              direction: str("line_direction", { enum: ["charge", "credit"] }),
+              description: str("line_description"),
+              card: str("line_card"),
+              holder: str("line_holder"),
+              reference: str("line_reference"),
+            },
+            required: ["date", "amount"],
+            additionalProperties: false,
+          },
+        },
+        days: { type: "integer", minimum: 0, maximum: MAX_DAYS, description: t("mcp.params.days") },
+      },
+      required: ["lines"],
+      additionalProperties: false,
+    },
+    async run({ db, cfg, who }, args) {
+      let lines;
+      try {
+        lines = normalizeLines(args.lines, cfg.defaultCurrency);
+      } catch (e) {
+        if (e instanceof LineError) return toolError(lineMessage(e));
+        throw e;
+      }
+      const days = Number.isInteger(args.days) ? Math.min(Math.max(args.days, 0), MAX_DAYS) : DEFAULT_DAYS;
+      const { transactions, categories, accounts } = await loadData(db, who);
+      const cats = new Map(categories.map((c) => [c.id, c]));
+      const accs = new Map(accounts.map((a) => [a.id, a]));
+      const keys = await importKeys(lines);
+      const txs = transactions.filter((tx) => tx.kind === "expense" || tx.kind === "income").map((tx) => ({ ...tx, day: dayIn(cfg.timeZone, tx.occurred_at) }));
+      const imported = await importedRows(db, who.spaces);
+      const { byLine, unexplained, period } = reconcile(lines, keys, txs, imported, days);
+
+      const active = new Set(categories.map((c) => c.id));
+      const model = trainCategoryModel(transactions, active);
+      const cal = calibrate(transactions, active);
+      const lineOut = (l, i) => ({
+        line: l.index,
+        import_key: keys[i],
+        date: l.date,
+        amount: formatMinor(l.minor, l.currency),
+        currency: l.currency,
+        kind: l.kind,
+        description: l.description,
+        card: l.card,
+        holder: l.holder,
+      });
+      const out = { matched: [], possible: [], missing: [], deleted_before: [] };
+      const summary = {};
+      lines.forEach((l, i) => {
+        const r = byLine.get(i);
+        const sum = (summary[l.currency] ??= { lines: 0, matched: 0, possible: 0, missing: 0, missing_charges: 0, missing_credits: 0 });
+        sum.lines++;
+        if (r.status === "matched") {
+          sum.matched++;
+          out.matched.push({ line: l.index, transaction_id: r.tx.id, how: r.how });
+        } else if (r.status === "possible") {
+          sum.possible++;
+          out.possible.push({ ...lineOut(l, i), transaction: txOut(r.tx, cats, accs) });
+        } else if (r.status === "deleted") {
+          out.deleted_before.push(lineOut(l, i));
+        } else {
+          sum.missing++;
+          if (l.kind === "expense") sum.missing_charges += l.minor;
+          else sum.missing_credits += l.minor;
+          const d = l.kind === "expense" ? decideCategory(model, cal, { merchant: l.description, card: l.card, amount_minor: l.minor, currency: l.currency }) : { band: "ask" };
+          out.missing.push({ ...lineOut(l, i), suggested_category: d.band === "ask" ? null : categoryName(cats.get(d.categoryId)) });
+        }
+      });
+      const only = unexplained.sort((a, b) => (a.occurred_at < b.occurred_at ? -1 : 1));
+      return result({
+        period,
+        days,
+        summary: Object.entries(summary).map(([currency, s]) => ({
+          currency,
+          ...s,
+          missing_charges: formatMinor(s.missing_charges, currency),
+          missing_credits: formatMinor(s.missing_credits, currency),
+        })),
+        ...out,
+        only_in_harina: only.slice(0, 100).map((tx) => txOut(tx, cats, accs)),
+        only_in_harina_total: only.length,
+      });
+    },
+  },
+  {
     name: "add_transaction",
     scope: "harina.write",
     inputSchema: {
@@ -229,45 +419,111 @@ export const TOOLS = [
         category: str("category"),
         date: str("date"),
         note: str("note"),
+        account: str("account"),
+        space: str("space"),
       },
       required: ["amount"],
       additionalProperties: false,
     },
     async run({ db, cfg, who }, args) {
-      const { categories } = await loadData(db, who);
-      const currency = args.currency ?? cfg.defaultCurrency;
-      const minor = parseAmount(String(args.amount ?? ""), currency);
-      if (minor === null || minor <= 0) return toolError(t("mcp.errors.amount"));
-      let category = null;
-      if (args.category) {
-        category = findCategory(categories, args.category);
-        if (!category) return toolError(`${t("mcp.errors.category")} ${categories.map(categoryName).join(", ")}`);
-      }
-      let when = new Date();
-      if (args.date) {
-        const d = /^\d{4}-\d{2}-\d{2}$/.test(args.date) ? new Date(`${args.date}T12:00:00Z`) : new Date(args.date);
-        if (Number.isNaN(d.getTime())) return toolError(t("mcp.errors.date"));
-        when = d;
-      }
-      const tx = {
-        id: crypto.randomUUID(),
-        kind: args.kind ?? "expense",
-        amount_minor: minor,
-        currency,
-        category_id: category?.id ?? null,
-        merchant: args.merchant ?? null,
-        note: args.note ?? null,
-        source: "manual",
-        occurred_at: when.toISOString(),
-        updated_at: Date.now(),
-      };
+      const { categories, accounts } = await loadData(db, who);
+      const built = buildTransaction(args, { cfg, who, categories, accounts });
+      if (built.error) return toolError(built.error);
+      const { tx, category } = built;
       try {
         await push(db, { transactions: [tx] }, who);
       } catch (e) {
         if (e instanceof ValidationError) return toolError(`${t("mcp.errors.invalid")} ${e.detail ?? ""}`.trim());
         throw e;
       }
-      return result({ added: { id: tx.id, amount: formatMinor(minor, currency), currency, kind: tx.kind, category: categoryName(category), date: tx.occurred_at } });
+      return result({ added: { id: tx.id, amount: formatMinor(tx.amount_minor, tx.currency), currency: tx.currency, kind: tx.kind, category: categoryName(category), date: tx.occurred_at } });
+    },
+  },
+  {
+    name: "add_transactions",
+    scope: "harina.write",
+    inputSchema: {
+      type: "object",
+      properties: {
+        transactions: {
+          type: "array",
+          minItems: 1,
+          maxItems: MAX_BATCH,
+          description: t("mcp.params.transactions"),
+          items: {
+            type: "object",
+            properties: {
+              amount: str("amount"),
+              currency: str("currency", { enum: ["CRC", "USD"] }),
+              kind: str("kind", { enum: ["expense", "income"] }),
+              merchant: str("merchant"),
+              category: str("category"),
+              date: str("date"),
+              note: str("note"),
+              account: str("account"),
+              card: str("line_card"),
+              import_key: str("import_key", { pattern: "^[a-f0-9]{40}$" }),
+            },
+            required: ["amount", "date"],
+            additionalProperties: false,
+          },
+        },
+        space: str("space"),
+      },
+      required: ["transactions"],
+      additionalProperties: false,
+    },
+    async run({ db, cfg, who }, args) {
+      const list = args.transactions;
+      if (!Array.isArray(list) || !list.length) return toolError(t("mcp.errors.lines"));
+      if (list.length > MAX_BATCH) return toolError(t("mcp.errors.tooManyTransactions"));
+      const space = findSpace(who, args.space);
+      if (!space) return toolError(`${t("mcp.errors.space")} ${who.list.map((s) => s.name ?? s.id).join(", ")}`);
+      const { categories, accounts } = await loadData(db, who);
+      const imported = await importedRows(db, [space]);
+      const added = [];
+      const skipped = [];
+      const errors = [];
+      const rows = [];
+      const keysInCall = new Set();
+      list.forEach((item, index) => {
+        if (!item || typeof item !== "object") return errors.push({ index, error: t("mcp.errors.invalid") });
+        if (!item.date) return errors.push({ index, error: t("mcp.errors.date") });
+        if (item.import_key !== undefined && (typeof item.import_key !== "string" || !IMPORT_KEY.test(item.import_key))) {
+          return errors.push({ index, error: t("mcp.errors.importKey") });
+        }
+        if (item.import_key) {
+          const prior = imported.get(importId(item.import_key));
+          if (prior) return skipped.push({ index, id: prior.id, reason: prior.deleted ? "deleted_in_harina" : "already_added" });
+          if (keysInCall.has(item.import_key)) return skipped.push({ index, id: importId(item.import_key), reason: "repeated_in_call" });
+          keysInCall.add(item.import_key);
+        }
+        const built = buildTransaction({ ...item, space }, { cfg, who, categories, accounts });
+        if (built.error) return errors.push({ index, error: built.error });
+        rows.push({ index, ...built });
+      });
+      if (rows.length) {
+        const res = await push(db, { transactions: rows.map((r) => r.tx) }, who, Date.now(), { partial: true });
+        const refused = new Map(res.rejected.map((r) => [r.id, r]));
+        for (const r of rows) {
+          const bad = refused.get(r.tx.id);
+          if (bad) errors.push({ index: r.index, error: `${t("mcp.errors.invalid")} ${bad.field ?? bad.error}` });
+          else {
+            added.push({
+              index: r.index,
+              id: r.tx.id,
+              date: r.tx.occurred_at,
+              amount: formatMinor(r.tx.amount_minor, r.tx.currency),
+              currency: r.tx.currency,
+              kind: r.tx.kind,
+              merchant: r.tx.merchant,
+              category: categoryName(r.category),
+            });
+          }
+        }
+      }
+      errors.sort((a, b) => a.index - b.index);
+      return result({ added, skipped, errors });
     },
   },
   {

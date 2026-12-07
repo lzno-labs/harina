@@ -43,7 +43,8 @@ test("legacy clients: initialize, notifications, tools", async () => {
   const list = await (await rpc("tools/list", {}, { "MCP-Protocol-Version": "2025-06-18" })).json();
   assert.equal(list.result.resultType, undefined, "legacy results keep the legacy shape");
   assert.deepEqual(list.result.tools.map((t) => t.name), [
-    "get_month_summary", "search_transactions", "list_recurring", "list_to_review", "list_categories", "add_transaction", "categorize_transaction",
+    "get_month_summary", "search_transactions", "list_recurring", "list_to_review", "list_categories",
+    "list_accounts", "reconcile_statement", "add_transaction", "add_transactions", "categorize_transaction",
   ]);
   assert.equal(list.result.tools[0].title, "Resumen del mes");
 });
@@ -100,12 +101,69 @@ test("write tools add and categorize, and sync to devices", async () => {
   assert.ok(pulled.records.transactions.some((t) => t.merchant === "Feria" && t.amount_minor === 1250050));
 });
 
+test("a statement is reconciled, its missing lines added once, and a deleted line stays deleted", async () => {
+  const { rpc, call: http, login } = await ready();
+  const tool = async (name, args) => (await (await rpc("tools/call", { name, arguments: args })).json()).result;
+  const today = new Date().toISOString().slice(0, 10);
+  const lines = [
+    { date: today, amount: "4,500.00", description: "SODA TAPIA HEREDIA", card: "546637******5569" },
+    { date: today, amount: "18.99", currency: "USD", description: "NETFLIX.COM" },
+    { date: today, amount: "2,875.00", description: "MINI SUPER SOL Y LUNA", card: "546637******5569", holder: "ABIGAIL" },
+    { date: today, amount: "800", description: "OXIGEN HUMAN PLAY" },
+    { date: today, amount: "800", description: "OXIGEN HUMAN PLAY" },
+  ];
+  const first = (await tool("reconcile_statement", { lines })).structuredContent;
+  assert.deepEqual(first.matched.map((m) => m.transaction_id).sort(), ["t1", "t2"]);
+  assert.equal(first.missing.length, 3);
+  assert.equal(first.missing[0].card, "••5569", "never the full card number");
+  assert.equal(first.only_in_harina_total, 0, "the salary is income and the statement has only charges");
+  const crc = first.summary.find((s) => s.currency === "CRC");
+  assert.equal(crc.missing_charges, "4475.00");
+
+  const accounts = (await tool("list_accounts", {})).structuredContent;
+  assert.equal(accounts.spaces[0].kind, "personal");
+
+  const batch = first.missing.map((m) => ({ amount: m.amount, currency: m.currency, date: m.date, merchant: m.description, card: m.card, note: m.holder ?? undefined, import_key: m.import_key }));
+  batch[0].category = "Súper";
+  const added = (await tool("add_transactions", { transactions: batch })).structuredContent;
+  assert.equal(added.added.length, 3);
+  assert.equal(added.added[0].category, "Súper");
+  assert.deepEqual(added.errors, []);
+
+  const again = (await tool("add_transactions", { transactions: batch })).structuredContent;
+  assert.equal(again.added.length, 0, "adding the same lines twice never duplicates them");
+  assert.deepEqual(again.skipped.map((s) => s.reason), ["already_added", "already_added", "already_added"]);
+
+  const second = (await tool("reconcile_statement", { lines })).structuredContent;
+  assert.equal(second.missing.length, 0);
+  assert.equal(second.matched.length, 5);
+
+  // The person deletes one of the added movements on a device: it is not offered again.
+  const h = await login();
+  const pulled = await (await http("/api/sync?since=0", { headers: h })).json();
+  const oxigen = pulled.records.transactions.find((t) => t.merchant === "OXIGEN HUMAN PLAY");
+  await http("/api/sync", { method: "POST", headers: h, body: { changes: { transactions: [{ ...oxigen, deleted: true, updated_at: Date.now() + 1000 }] } } });
+  const third = (await tool("reconcile_statement", { lines })).structuredContent;
+  assert.equal(third.deleted_before.length, 1);
+  assert.equal(third.missing.length, 0);
+  const retry = (await tool("add_transactions", { transactions: batch })).structuredContent;
+  assert.ok(retry.skipped.some((s) => s.reason === "deleted_in_harina"));
+
+  const bad = (await tool("add_transactions", { transactions: [{ amount: "1", date: today, import_key: "nope" }, { amount: "x", date: today }, { amount: "5", date: today, account: "Nada" }] })).structuredContent;
+  assert.deepEqual(bad.errors.map((e) => e.index), [0, 1, 2]);
+  const badLine = await tool("reconcile_statement", { lines: [{ date: today, amount: "1" }, { date: "ayer", amount: "1" }] });
+  assert.equal(badLine.isError, true);
+  assert.match(badLine.content[0].text, /^Línea 2:/);
+});
+
 test("a read-only connection lists only read tools and gets 403 insufficient_scope on writes", async () => {
   const { rpc } = await ready({ write: false });
   const list = await (await rpc("tools/list")).json();
   assert.ok(list.result.tools.every((t) => t.annotations.readOnlyHint));
+  assert.ok(list.result.tools.some((t) => t.name === "reconcile_statement"), "reconciling only reads");
   const r = await rpc("tools/call", { name: "add_transaction", arguments: { amount: "1" } });
   assert.equal(r.status, 403);
+  assert.equal((await rpc("tools/call", { name: "add_transactions", arguments: { transactions: [] } })).status, 403);
   assert.match(r.headers.get("WWW-Authenticate"), /error="insufficient_scope"/);
 });
 
