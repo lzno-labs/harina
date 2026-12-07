@@ -36,15 +36,30 @@ struct Meter: View {
 /// «Próximos pagos»: reminders due in the next 7 days (or late), with «Ya pagué».
 struct RemindersCard: View {
     @Query(filter: #Predicate<ReminderItem> { $0.deleted == false }) private var all: [ReminderItem]
+    @Query(filter: #Predicate<AccountItem> { $0.deleted == false }) private var accounts: [AccountItem]
+    @Query(filter: #Predicate<YearlyItem> { $0.deleted == false }) private var yearly: [YearlyItem]
+    @Query(filter: #Predicate<Movement> { $0.deleted == false && $0.accountId != nil }) private var cardMovements: [Movement]
     @AppStorage("space") private var space = ""
     @State private var paying: ReminderItem?
+    @State private var editingAccount: AccountItem?
+    @State private var editingYearly: YearlyItem?
 
     var body: some View {
-        let due = all.inSpace(Spaces.valid(space))
+        let here = Spaces.valid(space)
+        let due = all.inSpace(here)
             .map { ($0, MoneyTools.reminder($0.dto)) }
             .filter { $0.1.status != .paid && $0.1.days <= 7 }
             .sorted { $0.1.days < $1.1.days }
-        if !due.isEmpty {
+        // Cards due within 7 days and yearly expenses within 30 (docs/design/plan-accounts-debts.md).
+        let txs = cardMovements.map(\.dto)
+        let cards = accounts.inSpace(here).filter { $0.kind == "card" }
+            .compactMap { a in PlanTools.cardCycle(a.dto, txs).map { (a, $0) } }
+            .filter { $0.1.days <= 7 }
+            .sorted { $0.1.days < $1.1.days }
+        let years = yearly.inSpace(here).map { ($0, PlanTools.yearly($0.dto)) }
+            .filter { $0.1.status == .this_month || $0.1.status == .late || ($0.1.status == .soon && $0.1.days <= 30) }
+            .sorted { $0.1.days < $1.1.days }
+        if !due.isEmpty || !cards.isEmpty || !years.isEmpty {
             VStack(alignment: .leading, spacing: 12) {
                 HStack {
                     Text("reminders.upcoming").font(.headline)
@@ -54,11 +69,19 @@ struct RemindersCard: View {
                 ForEach(due, id: \.0.uid) { item in
                     ReminderRow(reminder: item.0, state: item.1) { paying = item.0 }
                 }
+                ForEach(cards, id: \.0.id) { item in
+                    CardDueRow(account: item.0, cycle: item.1).tapToEdit { editingAccount = item.0 }
+                }
+                ForEach(years, id: \.0.uid) { item in
+                    YearlyRow(item: item.0, state: item.1).tapToEdit { editingYearly = item.0 }
+                }
             }
             .card()
             .sheet(item: $paying) { r in
                 NavigationStack { MovementForm(movement: nil, prefill: r.dto) }.environmentObject(SyncService.shared)
             }
+            .sheet(item: $editingAccount) { a in NavigationStack { AccountForm(account: a) }.environmentObject(SyncService.shared) }
+            .sheet(item: $editingYearly) { y in NavigationStack { YearlyForm(item: y) } }
         }
     }
 }
@@ -439,9 +462,11 @@ struct PotForm: View {
     @Environment(\.modelContext) private var context
     @Environment(\.dismiss) private var dismiss
     @Query(filter: #Predicate<Movement> { $0.deleted == false && $0.potId != nil }) private var potMovements: [Movement]
+    @Query(filter: #Predicate<AccountItem> { $0.deleted == false }, sort: \AccountItem.name) private var accounts: [AccountItem]
     @AppStorage("space") private var space = ""
     @State private var name: String
     @State private var currency: String
+    @State private var accountId: String
     @State private var goal: String
     @State private var hasDate: Bool
     @State private var date: Date
@@ -451,6 +476,7 @@ struct PotForm: View {
         self.pot = pot
         _name = State(initialValue: pot?.name ?? "")
         _currency = State(initialValue: pot?.currency ?? AppSettings.defaultCurrency)
+        _accountId = State(initialValue: pot?.accountId ?? "")
         _goal = State(initialValue: pot.flatMap { p in p.goalMinor.map { Formatting.editable($0, p.currency) } } ?? "")
         _hasDate = State(initialValue: pot?.goalDate != nil)
         _date = State(initialValue: pot?.goalDate.flatMap { ISODate.day(from: $0) } ?? Date())
@@ -478,6 +504,16 @@ struct PotForm: View {
                 if hasDate { DatePicker("pots.goalDate", selection: $date, displayedComponents: .date) }
             } footer: {
                 if missing != nil { MissingNote(key: missing) } else if !entries.isEmpty { Text("pots.currencyLocked") }
+            }
+            Section {
+                Picker("pots.account", selection: $accountId) {
+                    Text("pots.noAccount").tag("")
+                    ForEach(accounts.inSpace(pot?.space ?? Spaces.valid(space)).filter { $0.kind != "loan" }) { a in
+                        Text(verbatim: a.name).tag(a.id)
+                    }
+                }
+            } footer: {
+                Text("pots.accountHint")
             }
             if pot != nil {
                 Section("pots.history") {
@@ -517,10 +553,12 @@ struct PotForm: View {
             p.currency = currency
             p.goalMinor = goalMinor
             p.goalDate = day
+            p.accountId = accountId.isEmpty ? nil : accountId
             p.touch()
         } else {
             context.insert(PotItem(PotDTO(id: UUID().uuidString, name: n, currency: currency, goal_minor: goalMinor, goal_date: day,
-                                          updated_at: SyncRules.now(), space_id: Spaces.wire(Spaces.valid(space))), dirty: true))
+                                          updated_at: SyncRules.now(), space_id: Spaces.wire(Spaces.valid(space)),
+                                          account_id: accountId.isEmpty ? nil : accountId), dirty: true))
         }
         saveAndSync(context)
         dismiss()

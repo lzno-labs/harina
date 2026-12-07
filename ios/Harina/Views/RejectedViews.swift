@@ -35,6 +35,8 @@ struct RejectedChangesView: View {
         case .reminder(let r): NavigationStack { ReminderForm(reminder: r) }
         case .budget(let b): NavigationStack { BudgetForm(budget: b) }
         case .pot(let p): NavigationStack { PotForm(pot: p) }
+        case .planLine(let l): NavigationStack { PlanLineForm(line: l, month: l.month, kind: l.kind) }
+        case .yearly(let y): NavigationStack { YearlyForm(item: y) }
         }
     }
 
@@ -55,6 +57,10 @@ struct RejectedChangesView: View {
             return (try? context.fetch(FetchDescriptor<BudgetItem>(predicate: #Predicate { $0.uid == uid })).first).map { RejectedItem.budget($0) }
         case "pots":
             return (try? context.fetch(FetchDescriptor<PotItem>(predicate: #Predicate { $0.uid == uid })).first).map { RejectedItem.pot($0) }
+        case "plan_lines":
+            return (try? context.fetch(FetchDescriptor<PlanLineItem>(predicate: #Predicate { $0.uid == uid })).first).map { RejectedItem.planLine($0) }
+        case "yearly_expenses":
+            return (try? context.fetch(FetchDescriptor<YearlyItem>(predicate: #Predicate { $0.uid == uid })).first).map { RejectedItem.yearly($0) }
         default:
             return nil
         }
@@ -64,6 +70,7 @@ struct RejectedChangesView: View {
 /// A refused record on this iPhone, ready to open in its editor.
 enum RejectedItem: Identifiable {
     case movement(Movement), account(AccountItem), category(CategoryItem), reminder(ReminderItem), budget(BudgetItem), pot(PotItem)
+    case planLine(PlanLineItem), yearly(YearlyItem)
 
     var id: String {
         switch self {
@@ -73,6 +80,8 @@ enum RejectedItem: Identifiable {
         case .reminder(let r): return "r:" + r.uid
         case .budget(let b): return "b:" + b.uid
         case .pot(let p): return "p:" + p.uid
+        case .planLine(let l): return "l:" + l.uid
+        case .yearly(let y): return "y:" + y.uid
         }
     }
 
@@ -84,6 +93,8 @@ enum RejectedItem: Identifiable {
         case .reminder(let r): return r.name
         case .budget(let b): return b.name
         case .pot(let p): return p.name
+        case .planLine(let l): return l.name
+        case .yearly(let y): return y.name
         }
     }
 }
@@ -107,9 +118,12 @@ struct RejectedRow: View {
 
 /// Words for a refused change: what it is and why the server refused it.
 enum RejectedText {
-    private static let entities: Set<String> = ["transactions", "accounts", "categories", "reminders", "budgets", "pots"]
+    private static let entities: Set<String> = ["transactions", "accounts", "categories", "reminders", "budgets", "pots",
+                                                                "plan_lines", "yearly_expenses"]
     private static let fields: Set<String> = ["merchant", "note", "name", "card", "amount_minor", "currency", "occurred_at", "kind",
-                                              "category_ids", "day_of_month", "goal_minor", "goal_date", "key", "icon", "color", "raw_amount"]
+                                              "category_ids", "day_of_month", "goal_minor", "goal_date", "key", "icon", "color", "raw_amount",
+                                              "owner", "balances", "balance_on", "closing_day", "due_day", "rate_bp",
+                                              "payment_minor", "extra_minor", "month", "priority", "month_of_year"]
 
     static func entity(_ entity: String) -> String {
         L(entities.contains(entity) ? "rejected.entity." + entity : "rejected.entity.other")

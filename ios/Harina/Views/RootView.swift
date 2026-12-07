@@ -182,9 +182,11 @@ struct MonthView: View {
                 if pending > 0 { reviewBanner(pending) }
                 PaceCard(month: month, currency: cur, movements: movements)
                 RemindersCard()
+                PlanCard(month: MoneyTools.month(month.start), currency: cur, movements: movements)
                 BudgetsCard(currency: cur, movements: movements)
                 FixedCard(brain: brain, currency: cur)
                 PotsCard(movements: movements)
+                DebtsCard()
                 categoriesCard(spent: spent)
                 recentCard
             }

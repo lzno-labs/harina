@@ -64,8 +64,67 @@ public struct AccountDTO: Codable, Equatable, Sendable {
     public var updated_at: Int64
     public var deleted: Int?
     public var space_id: String?
-    public init(id: String, name: String, card: String? = nil, updated_at: Int64, deleted: Int? = 0, space_id: String? = nil) {
+    // Real accounts, card cycles and loans (docs/design/plan-accounts-debts.md).
+    /// "account", "card", "cash" or "loan"; nil for accounts made before 2.3.
+    public var kind: String?
+    public var owner: String?
+    public var note: String?
+    /// Main currency; required for a loan.
+    public var currency: String?
+    /// JSON map currency to minor units, as the server stores it: {"CRC":45066271,"USD":58463}.
+    public var balances: String?
+    /// "YYYY-MM-DD" of that balance.
+    public var balance_on: String?
+    public var closing_day: Int?
+    public var due_day: Int?
+    /// Yearly rate in basis points (8.14 % is 814).
+    public var rate_bp: Int?
+    public var payment_minor: Int64?
+    public var extra_minor: Int64?
+
+    public init(id: String, name: String, card: String? = nil, updated_at: Int64, deleted: Int? = 0, space_id: String? = nil,
+                kind: String? = nil, owner: String? = nil, note: String? = nil, currency: String? = nil, balances: [String: Int64]? = nil,
+                balance_on: String? = nil, closing_day: Int? = nil, due_day: Int? = nil, rate_bp: Int? = nil,
+                payment_minor: Int64? = nil, extra_minor: Int64? = nil) {
         self.id = id; self.name = name; self.card = card; self.updated_at = updated_at; self.deleted = deleted; self.space_id = space_id
+        self.kind = kind; self.owner = owner; self.note = note; self.currency = currency
+        self.balances = AccountDTO.balancesJSON(balances)
+        self.balance_on = balance_on; self.closing_day = closing_day; self.due_day = due_day; self.rate_bp = rate_bp
+        self.payment_minor = payment_minor; self.extra_minor = extra_minor
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case id, name, card, updated_at, deleted, space_id, kind, owner, note, currency, balances, balance_on,
+             closing_day, due_day, rate_bp, payment_minor, extra_minor
+    }
+
+    /// The 2.3 fields go out even when empty (as null): on the server an absent field keeps its
+    /// value, so older apps never erase them, and null is how this app clears one.
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(id, forKey: .id); try c.encode(name, forKey: .name); try c.encodeIfPresent(card, forKey: .card)
+        try c.encode(updated_at, forKey: .updated_at); try c.encodeIfPresent(deleted, forKey: .deleted)
+        try c.encodeIfPresent(space_id, forKey: .space_id)
+        try c.encode(kind, forKey: .kind); try c.encode(owner, forKey: .owner); try c.encode(note, forKey: .note)
+        try c.encode(currency, forKey: .currency); try c.encode(balances, forKey: .balances); try c.encode(balance_on, forKey: .balance_on)
+        try c.encode(closing_day, forKey: .closing_day); try c.encode(due_day, forKey: .due_day); try c.encode(rate_bp, forKey: .rate_bp)
+        try c.encode(payment_minor, forKey: .payment_minor); try c.encode(extra_minor, forKey: .extra_minor)
+    }
+
+    public var balanceMap: [String: Int64] { AccountDTO.balances(balances) }
+
+    public static func balances(_ json: String?) -> [String: Int64] {
+        guard let json, let map = try? JSONDecoder().decode([String: Int64].self, from: Data(json.utf8)) else { return [:] }
+        return map
+    }
+
+    /// Sorted keys, no empty amounts; nil when nothing is left (the server stores it the same way).
+    public static func balancesJSON(_ map: [String: Int64]?) -> String? {
+        let kept = (map ?? [:]).filter { $0.value != 0 }
+        guard !kept.isEmpty else { return nil }
+        let e = JSONEncoder()
+        e.outputFormatting = .sortedKeys
+        return (try? e.encode(kept)).flatMap { String(data: $0, encoding: .utf8) }
     }
 }
 
@@ -122,11 +181,80 @@ public struct PotDTO: Codable, Equatable, Sendable {
     public var updated_at: Int64
     public var deleted: Int?
     public var space_id: String?
+    /// The account where the pot's money is; only shown.
+    public var account_id: String?
     public init(id: String, name: String, currency: String, goal_minor: Int64? = nil, goal_date: String? = nil,
-                updated_at: Int64, deleted: Int? = 0, space_id: String? = nil) {
+                updated_at: Int64, deleted: Int? = 0, space_id: String? = nil, account_id: String? = nil) {
         self.id = id; self.name = name; self.currency = currency; self.goal_minor = goal_minor; self.goal_date = goal_date
+        self.updated_at = updated_at; self.deleted = deleted; self.space_id = space_id; self.account_id = account_id
+    }
+}
+
+/// JSON list of ids as text, the way the server stores `category_ids`.
+public enum IdList {
+    public static func json(_ ids: [String]) -> String? {
+        ids.isEmpty ? nil : (try? JSONEncoder().encode(ids)).flatMap { String(data: $0, encoding: .utf8) }
+    }
+    public static func ids(_ json: String?) -> [String] {
+        guard let json else { return [] }
+        return (try? JSONDecoder().decode([String].self, from: Data(json.utf8))) ?? []
+    }
+}
+
+/// A line of a month's plan (docs/design/plan-accounts-debts.md).
+public struct PlanLineDTO: Codable, Equatable, Sendable {
+    public var id: String
+    /// "YYYY-MM".
+    public var month: String
+    /// "income" or "expense".
+    public var kind: String
+    public var name: String
+    public var amount_minor: Int64
+    public var currency: String
+    /// 1 essential, 2 family, 3 treats, 4 other; expenses only.
+    public var priority: Int?
+    public var owner: String?
+    public var category_ids: String?
+    public var done: Int?
+    public var note: String?
+    public var updated_at: Int64
+    public var deleted: Int?
+    public var space_id: String?
+    public init(id: String, month: String, kind: String, name: String, amount_minor: Int64, currency: String, priority: Int? = nil,
+                owner: String? = nil, category_ids: [String] = [], done: Bool = false, note: String? = nil,
+                updated_at: Int64, deleted: Int? = 0, space_id: String? = nil) {
+        self.id = id; self.month = month; self.kind = kind; self.name = name; self.amount_minor = amount_minor; self.currency = currency
+        self.priority = priority; self.owner = owner; self.category_ids = IdList.json(category_ids); self.done = done ? 1 : 0
+        self.note = note; self.updated_at = updated_at; self.deleted = deleted; self.space_id = space_id
+    }
+    public var categoryIds: [String] { IdList.ids(category_ids) }
+    public var isDone: Bool { (done ?? 0) != 0 }
+}
+
+/// A once-a-year payment (vehicle tax, insurance).
+public struct YearlyExpenseDTO: Codable, Equatable, Sendable {
+    public var id: String
+    public var name: String
+    public var amount_minor: Int64
+    public var currency: String
+    /// 1 to 12.
+    public var month_of_year: Int
+    public var owner: String?
+    public var category_ids: String?
+    /// Year of the last payment checked off.
+    public var paid_year: Int?
+    public var note: String?
+    public var updated_at: Int64
+    public var deleted: Int?
+    public var space_id: String?
+    public init(id: String, name: String, amount_minor: Int64, currency: String, month_of_year: Int, owner: String? = nil,
+                category_ids: [String] = [], paid_year: Int? = nil, note: String? = nil,
+                updated_at: Int64, deleted: Int? = 0, space_id: String? = nil) {
+        self.id = id; self.name = name; self.amount_minor = amount_minor; self.currency = currency; self.month_of_year = month_of_year
+        self.owner = owner; self.category_ids = IdList.json(category_ids); self.paid_year = paid_year; self.note = note
         self.updated_at = updated_at; self.deleted = deleted; self.space_id = space_id
     }
+    public var categoryIds: [String] { IdList.ids(category_ids) }
 }
 
 public struct SyncRecords: Codable, Equatable, Sendable {
@@ -136,10 +264,14 @@ public struct SyncRecords: Codable, Equatable, Sendable {
     public var reminders: [ReminderDTO]
     public var budgets: [BudgetDTO]
     public var pots: [PotDTO]
+    public var plan_lines: [PlanLineDTO]
+    public var yearly_expenses: [YearlyExpenseDTO]
     public init(accounts: [AccountDTO] = [], categories: [CategoryDTO] = [], transactions: [TransactionDTO] = [],
-                reminders: [ReminderDTO] = [], budgets: [BudgetDTO] = [], pots: [PotDTO] = []) {
+                reminders: [ReminderDTO] = [], budgets: [BudgetDTO] = [], pots: [PotDTO] = [],
+                plan_lines: [PlanLineDTO] = [], yearly_expenses: [YearlyExpenseDTO] = []) {
         self.accounts = accounts; self.categories = categories; self.transactions = transactions
         self.reminders = reminders; self.budgets = budgets; self.pots = pots
+        self.plan_lines = plan_lines; self.yearly_expenses = yearly_expenses
     }
     /// Older servers send only the first three lists.
     public init(from decoder: Decoder) throws {
@@ -150,9 +282,12 @@ public struct SyncRecords: Codable, Equatable, Sendable {
         reminders = try c.decodeIfPresent([ReminderDTO].self, forKey: .reminders) ?? []
         budgets = try c.decodeIfPresent([BudgetDTO].self, forKey: .budgets) ?? []
         pots = try c.decodeIfPresent([PotDTO].self, forKey: .pots) ?? []
+        plan_lines = try c.decodeIfPresent([PlanLineDTO].self, forKey: .plan_lines) ?? []
+        yearly_expenses = try c.decodeIfPresent([YearlyExpenseDTO].self, forKey: .yearly_expenses) ?? []
     }
     public var isEmpty: Bool {
         accounts.isEmpty && categories.isEmpty && transactions.isEmpty && reminders.isEmpty && budgets.isEmpty && pots.isEmpty
+            && plan_lines.isEmpty && yearly_expenses.isEmpty
     }
 }
 

@@ -92,6 +92,8 @@ final class SyncService: ObservableObject {
         for x in (try? context.fetch(FetchDescriptor<ReminderItem>())) ?? [] { x.dirty = true }
         for x in (try? context.fetch(FetchDescriptor<BudgetItem>())) ?? [] { x.dirty = true }
         for x in (try? context.fetch(FetchDescriptor<PotItem>())) ?? [] { x.dirty = true }
+        for x in (try? context.fetch(FetchDescriptor<PlanLineItem>())) ?? [] { x.dirty = true }
+        for x in (try? context.fetch(FetchDescriptor<YearlyItem>())) ?? [] { x.dirty = true }
         try? context.save()
     }
 
@@ -247,9 +249,12 @@ final class SyncService: ObservableObject {
         let reminders = try context.fetch(FetchDescriptor<ReminderItem>(predicate: #Predicate { $0.dirty == true }))
         let budgets = try context.fetch(FetchDescriptor<BudgetItem>(predicate: #Predicate { $0.dirty == true }))
         let pots = try context.fetch(FetchDescriptor<PotItem>(predicate: #Predicate { $0.dirty == true }))
+        let plan = try context.fetch(FetchDescriptor<PlanLineItem>(predicate: #Predicate { $0.dirty == true }))
+        let yearly = try context.fetch(FetchDescriptor<YearlyItem>(predicate: #Predicate { $0.dirty == true }))
         // Text is cut to the server's limits, counted like the server counts (docs/adr/0008-partial-push.md).
         let all = SyncRecords(accounts: accounts.map(\.dto), categories: categories.map(\.dto), transactions: movements.map(\.dto),
-                              reminders: reminders.map(\.dto), budgets: budgets.map(\.dto), pots: pots.map(\.dto)).clipped()
+                              reminders: reminders.map(\.dto), budgets: budgets.map(\.dto), pots: pots.map(\.dto),
+                              plan_lines: plan.map(\.dto), yearly_expenses: yearly.map(\.dto)).clipped()
         guard !all.isEmpty else {
             rejected = []
             return
@@ -354,6 +359,28 @@ final class SyncService: ObservableObject {
                 context.insert(PotItem(dto, dirty: false))
             }
         }
+        for dto in r.plan_lines {
+            let uid = Spaces.uid(Spaces.local(dto.space_id), dto.id)
+            if let local = try? context.fetch(FetchDescriptor<PlanLineItem>(predicate: #Predicate { $0.uid == uid })).first {
+                if let sentAt = pushed?.plan_lines.first(where: { $0.id == dto.id })?.updated_at, local.updatedAt > sentAt { continue }
+                if pushed != nil || SyncRules.serverWins(localUpdatedAt: local.updatedAt, localDirty: local.dirty, serverUpdatedAt: dto.updated_at) {
+                    local.update(from: dto)
+                }
+            } else {
+                context.insert(PlanLineItem(dto, dirty: false))
+            }
+        }
+        for dto in r.yearly_expenses {
+            let uid = Spaces.uid(Spaces.local(dto.space_id), dto.id)
+            if let local = try? context.fetch(FetchDescriptor<YearlyItem>(predicate: #Predicate { $0.uid == uid })).first {
+                if let sentAt = pushed?.yearly_expenses.first(where: { $0.id == dto.id })?.updated_at, local.updatedAt > sentAt { continue }
+                if pushed != nil || SyncRules.serverWins(localUpdatedAt: local.updatedAt, localDirty: local.dirty, serverUpdatedAt: dto.updated_at) {
+                    local.update(from: dto)
+                }
+            } else {
+                context.insert(YearlyItem(dto, dirty: false))
+            }
+        }
     }
 }
 
@@ -435,6 +462,12 @@ extension SyncService {
             context.delete(x)
         }
         for x in (try? context.fetch(FetchDescriptor<PotItem>(predicate: #Predicate { $0.space != "" }))) ?? [] where !ids.contains(x.space) {
+            context.delete(x)
+        }
+        for x in (try? context.fetch(FetchDescriptor<PlanLineItem>(predicate: #Predicate { $0.space != "" }))) ?? [] where !ids.contains(x.space) {
+            context.delete(x)
+        }
+        for x in (try? context.fetch(FetchDescriptor<YearlyItem>(predicate: #Predicate { $0.space != "" }))) ?? [] where !ids.contains(x.space) {
             context.delete(x)
         }
         try? context.save()
