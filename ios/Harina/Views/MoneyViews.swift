@@ -44,21 +44,37 @@ struct RemindersCard: View {
     @State private var editingAccount: AccountItem?
     @State private var editingYearly: YearlyItem?
 
+    private func dueReminders(_ here: String) -> [(ReminderItem, MoneyTools.ReminderState)] {
+        let list: [(ReminderItem, MoneyTools.ReminderState)] = all.inSpace(here).map { ($0, MoneyTools.reminder($0.dto)) }
+        return list.filter { $0.1.status != .paid && $0.1.days <= 7 }.sorted { $0.1.days < $1.1.days }
+    }
+
+    /// Cards due within 7 days (docs/design/plan-accounts-debts.md).
+    private func dueCards(_ here: String) -> [(AccountItem, PlanTools.CardCycle)] {
+        let txs: [TransactionDTO] = cardMovements.map(\.dto)
+        var out: [(AccountItem, PlanTools.CardCycle)] = []
+        for a in accounts.inSpace(here) where a.kind == "card" {
+            if let c = PlanTools.cardCycle(a.dto, txs), c.days <= 7 { out.append((a, c)) }
+        }
+        return out.sorted { $0.1.days < $1.1.days }
+    }
+
+    /// Yearly expenses due this month, late, or within 30 days.
+    private func dueYearly(_ here: String) -> [(YearlyItem, PlanTools.YearlyState)] {
+        var out: [(YearlyItem, PlanTools.YearlyState)] = []
+        for y in yearly.inSpace(here) {
+            let st = PlanTools.yearly(y.dto)
+            let soon = st.status == .soon && st.days <= 30
+            if st.status == .this_month || st.status == .late || soon { out.append((y, st)) }
+        }
+        return out.sorted { $0.1.days < $1.1.days }
+    }
+
     var body: some View {
         let here = Spaces.valid(space)
-        let due = all.inSpace(here)
-            .map { ($0, MoneyTools.reminder($0.dto)) }
-            .filter { $0.1.status != .paid && $0.1.days <= 7 }
-            .sorted { $0.1.days < $1.1.days }
-        // Cards due within 7 days and yearly expenses within 30 (docs/design/plan-accounts-debts.md).
-        let txs = cardMovements.map(\.dto)
-        let cards = accounts.inSpace(here).filter { $0.kind == "card" }
-            .compactMap { a in PlanTools.cardCycle(a.dto, txs).map { (a, $0) } }
-            .filter { $0.1.days <= 7 }
-            .sorted { $0.1.days < $1.1.days }
-        let years = yearly.inSpace(here).map { ($0, PlanTools.yearly($0.dto)) }
-            .filter { $0.1.status == .this_month || $0.1.status == .late || ($0.1.status == .soon && $0.1.days <= 30) }
-            .sorted { $0.1.days < $1.1.days }
+        let due = dueReminders(here)
+        let cards = dueCards(here)
+        let years = dueYearly(here)
         if !due.isEmpty || !cards.isEmpty || !years.isEmpty {
             VStack(alignment: .leading, spacing: 12) {
                 HStack {
