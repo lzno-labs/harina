@@ -11,7 +11,7 @@ The person gives their assistant the monthly statement of a bank account or cred
 
 Why: the iPhone captures only tap payments. In November 2026 the owner's card statement had about 95 purchases; harina had 30. Online purchases, the physical card and the additional card of a family member never reach harina today.
 
-Out of scope here: reading PDFs inside harina, transfers between own accounts and refunds as their own kinds, account balances, card cut-off and due dates. They stay candidates for a later PRD change.
+Out of scope here: reading PDFs inside harina; transfers between own accounts and refunds (ignored by the owner's decision); account balances and card cut-off and due dates (PRD 2.3, with their own design).
 
 ## Relevant ADRs
 
@@ -49,7 +49,7 @@ A line is `{date, amount, currency, direction, description, card, holder, refere
 
 ### Guidance to the assistant
 
-The server instructions describe the flow: send purchases and credits, not card payments, transfers between own accounts or interest the bank reverses; show the result; ask before adding; pass the `import_key`; ask about refunds.
+The server instructions describe the flow: send purchases and charges; ignore card payments, transfers between own accounts, interest the bank reverses and refunds (owner's decision, 2026-12-07: these cases are ignored, not modeled); show the result; ask before adding; pass the `import_key`. Credits stay supported in the tools for other people's statements.
 
 ## Alternatives considered
 
