@@ -187,6 +187,7 @@ struct PaymentsView: View {
     @Query(filter: #Predicate<YearlyItem> { $0.deleted == false }) private var yearly: [YearlyItem]
     @Query(filter: #Predicate<Movement> { $0.deleted == false }) private var allMovements: [Movement]
     @Query(filter: #Predicate<CategoryItem> { $0.deleted == false }) private var allCategories: [CategoryItem]
+    @Query(filter: #Predicate<FixedChoiceItem> { $0.deleted == false }) private var choices: [FixedChoiceItem]
     @AppStorage("space") private var space = ""
     @State private var prefill: PaymentPrefill?
     @State private var editingAccount: AccountItem?
@@ -197,7 +198,9 @@ struct PaymentsView: View {
         let here = Spaces.valid(space)
         let movements = allMovements.inSpace(here)
         let brain = Smart.brain(movements: movements, categories: allCategories.inSpace(here))
-        let all = Payments.all(space: here, reminders: reminders, accounts: accounts, yearly: yearly, movements: movements, recurring: brain.recurring)
+        // Only the charges the person confirmed as fixed (docs/design/fixed-charge-confirmation.md).
+        let fixed = FixedChoices.answered(brain.recurring, choices, space: here).filter { $0.choice == "yes" }
+        let all = Payments.all(space: here, reminders: reminders, accounts: accounts, yearly: yearly, movements: movements, recurring: fixed)
         let open = all.filter { !$0.paid }
         let soon = open.filter { $0.days <= 7 }
         var week: [String: Int64] = [:]

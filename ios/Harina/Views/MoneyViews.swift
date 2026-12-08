@@ -832,10 +832,17 @@ struct NudgeCard: View {
 
     private func isSeen(_ key: String) -> Bool { seen.split(separator: "|").contains(Substring(key)) }
     private func markSeen(_ key: String) { withAnimation { seen = (seen.isEmpty ? key : seen + "|" + key) } }
+    private func answer(_ r: Recurring, _ choice: String) {
+        withAnimation { FixedChoices.set(r, choice, space: Spaces.valid(space), context: context) }
+    }
 
     private var nudge: (key: String, value: Nudge)? {
         let current = Spaces.valid(space)
-        if let r = recurring.first(where: { !isSeen("fixed:" + $0.key) }) { return ("fixed:" + r.key, .fixed(r)) }
+        // A charge that repeats is a suggestion until the person answers (docs/design/fixed-charge-confirmation.md).
+        // The key has no "|": that separates the seen keys.
+        if let r = recurring.first(where: { $0.choice == nil && !isSeen("ask:" + Insights.fixedId($0.key)) }) {
+            return ("ask:" + Insights.fixedId(r.key), .fixed(r))
+        }
         let monthExpenses = movements.filter { $0.kind == "expense" && $0.currency == currency && MoneyTools.month($0.occurredAt) == MoneyTools.month(Date()) }
         if budgets.inSpace(current).isEmpty, monthExpenses.count >= 10, !isSeen("budget:" + current) {
             let byCategory = Dictionary(grouping: monthExpenses.filter { $0.categoryId != nil }, by: { $0.categoryId! })
@@ -860,9 +867,15 @@ struct NudgeCard: View {
             VStack(alignment: .leading, spacing: 10) {
                 switch item.value {
                 case .fixed(let r):
+                    let cadence = L("fixed." + r.cadence.rawValue)
+                    let amount = Formatting.money(r.amount, r.currency)
                     Label { Text("nudge.fixedTitle \(r.merchant)").font(.headline) } icon: { Image(systemName: "repeat").foregroundStyle(Theme.brand) }
-                    Text("nudge.fixedText \(Formatting.money(r.monthly, r.currency))").font(.subheadline).foregroundStyle(.secondary)
-                    Button("nudge.ok") { markSeen(key) }.buttonStyle(ChipStyle())
+                    Text("nudge.fixedText \(r.count) \(cadence) \(amount)").font(.subheadline).foregroundStyle(.secondary)
+                    HStack {
+                        Button("nudge.fixedYes") { answer(r, "yes") }.buttonStyle(BrandButtonStyle())
+                        Button("nudge.fixedNo") { answer(r, "no") }.buttonStyle(ChipStyle())
+                        Button("onboarding.notNow") { markSeen(key) }.font(.subheadline.weight(.semibold))
+                    }
                 case .budget(let cat, let spent, let suggested):
                     Label { Text("nudge.budgetTitle").font(.headline) } icon: { Image(systemName: "tray.full.fill").foregroundStyle(Theme.brand) }
                     Text("nudge.budgetText \(Formatting.money(spent, currency)) \(cat.displayName)").font(.subheadline).foregroundStyle(.secondary)

@@ -263,6 +263,23 @@ public struct YearlyExpenseDTO: Codable, Equatable, Sendable {
     public var categoryIds: [String] { IdList.ids(category_ids) }
 }
 
+/// The person's answer to a detected recurring charge (docs/design/fixed-charge-confirmation.md).
+/// The id comes from the detection key: `Insights.fixedId`.
+public struct FixedChoiceDTO: Codable, Equatable, Sendable {
+    public var id: String
+    public var merchant: String?
+    public var currency: String
+    /// "yes" (fixed) or "no".
+    public var choice: String
+    public var updated_at: Int64
+    public var deleted: Int?
+    public var space_id: String?
+    public init(id: String, merchant: String?, currency: String, choice: String, updated_at: Int64, deleted: Int? = 0, space_id: String? = nil) {
+        self.id = id; self.merchant = merchant; self.currency = currency; self.choice = choice
+        self.updated_at = updated_at; self.deleted = deleted; self.space_id = space_id
+    }
+}
+
 public struct SyncRecords: Codable, Equatable, Sendable {
     public var accounts: [AccountDTO]
     public var categories: [CategoryDTO]
@@ -272,12 +289,13 @@ public struct SyncRecords: Codable, Equatable, Sendable {
     public var pots: [PotDTO]
     public var plan_lines: [PlanLineDTO]
     public var yearly_expenses: [YearlyExpenseDTO]
+    public var fixed_choices: [FixedChoiceDTO]
     public init(accounts: [AccountDTO] = [], categories: [CategoryDTO] = [], transactions: [TransactionDTO] = [],
                 reminders: [ReminderDTO] = [], budgets: [BudgetDTO] = [], pots: [PotDTO] = [],
-                plan_lines: [PlanLineDTO] = [], yearly_expenses: [YearlyExpenseDTO] = []) {
+                plan_lines: [PlanLineDTO] = [], yearly_expenses: [YearlyExpenseDTO] = [], fixed_choices: [FixedChoiceDTO] = []) {
         self.accounts = accounts; self.categories = categories; self.transactions = transactions
         self.reminders = reminders; self.budgets = budgets; self.pots = pots
-        self.plan_lines = plan_lines; self.yearly_expenses = yearly_expenses
+        self.plan_lines = plan_lines; self.yearly_expenses = yearly_expenses; self.fixed_choices = fixed_choices
     }
     /// Older servers send only the first three lists.
     public init(from decoder: Decoder) throws {
@@ -290,10 +308,11 @@ public struct SyncRecords: Codable, Equatable, Sendable {
         pots = try c.decodeIfPresent([PotDTO].self, forKey: .pots) ?? []
         plan_lines = try c.decodeIfPresent([PlanLineDTO].self, forKey: .plan_lines) ?? []
         yearly_expenses = try c.decodeIfPresent([YearlyExpenseDTO].self, forKey: .yearly_expenses) ?? []
+        fixed_choices = try c.decodeIfPresent([FixedChoiceDTO].self, forKey: .fixed_choices) ?? []
     }
     public var isEmpty: Bool {
         accounts.isEmpty && categories.isEmpty && transactions.isEmpty && reminders.isEmpty && budgets.isEmpty && pots.isEmpty
-            && plan_lines.isEmpty && yearly_expenses.isEmpty
+            && plan_lines.isEmpty && yearly_expenses.isEmpty && fixed_choices.isEmpty
     }
 }
 

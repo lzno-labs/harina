@@ -379,6 +379,36 @@ final class YearlyItem {
     func touch() { updatedAt = max(SyncRules.now(), updatedAt + 1); dirty = true }
 }
 
+/// The person's answer to a detected recurring charge (docs/design/fixed-charge-confirmation.md).
+@Model
+final class FixedChoiceItem {
+    @Attribute(.unique) var uid: String
+    var id: String
+    var space: String = ""
+    var merchant: String?
+    var currency: String
+    /// "yes" (fixed) or "no".
+    var choice: String
+    var updatedAt: Int64
+    var deleted: Bool
+    var dirty: Bool
+
+    init(_ dto: FixedChoiceDTO, dirty: Bool) {
+        space = Spaces.local(dto.space_id); uid = Spaces.uid(Spaces.local(dto.space_id), dto.id); id = dto.id
+        merchant = dto.merchant; currency = dto.currency; choice = dto.choice
+        updatedAt = dto.updated_at; deleted = (dto.deleted ?? 0) != 0; self.dirty = dirty
+    }
+    func update(from dto: FixedChoiceDTO) {
+        merchant = dto.merchant; currency = dto.currency; choice = dto.choice
+        updatedAt = dto.updated_at; deleted = (dto.deleted ?? 0) != 0; dirty = false
+    }
+    var dto: FixedChoiceDTO {
+        FixedChoiceDTO(id: id, merchant: merchant, currency: currency, choice: choice, updated_at: updatedAt,
+                       deleted: deleted ? 1 : 0, space_id: Spaces.wire(space))
+    }
+    func touch() { updatedAt = max(SyncRules.now(), updatedAt + 1); dirty = true }
+}
+
 enum Store {
     /// One container for the app and its App Intents (they run in the app's process).
     static let container: ModelContainer = {
@@ -387,7 +417,7 @@ enum Store {
             let url = URL.applicationSupportDirectory.appending(path: "harina-spaces.store")
             return try ModelContainer(for: Movement.self, CategoryItem.self, AccountItem.self,
                                       ReminderItem.self, BudgetItem.self, PotItem.self, PlanLineItem.self, YearlyItem.self,
-                                      configurations: ModelConfiguration(url: url))
+                                      FixedChoiceItem.self, configurations: ModelConfiguration(url: url))
         } catch {
             fatalError("SwiftData store failed to open: \(error)")
         }
@@ -508,4 +538,7 @@ extension Array where Element == PlanLineItem {
 }
 extension Array where Element == YearlyItem {
     func inSpace(_ space: String) -> [YearlyItem] { filter { $0.space == space } }
+}
+extension Array where Element == FixedChoiceItem {
+    func inSpace(_ space: String) -> [FixedChoiceItem] { filter { $0.space == space } }
 }

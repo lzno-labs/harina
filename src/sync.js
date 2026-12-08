@@ -101,6 +101,12 @@ export const ENTITIES = {
     ["paid_year", "int", { min: 2000, max: 2200 }],
     ["note", "string", { max: 500 }],
   ],
+  // docs/design/fixed-charge-confirmation.md: the id comes from the detection key (fixedId in public/insights.js).
+  fixed_choices: [
+    ["merchant", "string", { max: 200 }],
+    ["currency", "currency", { required: true }],
+    ["choice", "enum", { required: true, values: ["yes", "no"] }],
+  ],
 };
 
 const MAX_CURRENCIES = 10;
@@ -342,6 +348,7 @@ export async function pull(db, since, spaces, limit = PULL_LIMIT) {
     pots: await db.all(`SELECT * FROM pots WHERE seq > ? AND ${w.sql} ORDER BY seq`, [since, ...w.params]),
     plan_lines: await db.all(`SELECT * FROM plan_lines WHERE seq > ? AND ${w.sql} ORDER BY seq`, [since, ...w.params]),
     yearly_expenses: await db.all(`SELECT * FROM yearly_expenses WHERE seq > ? AND ${w.sql} ORDER BY seq`, [since, ...w.params]),
+    fixed_choices: await db.all(`SELECT * FROM fixed_choices WHERE seq > ? AND ${w.sql} ORDER BY seq`, [since, ...w.params]),
     transactions: await db.all(`SELECT * FROM transactions WHERE seq > ? AND ${w.sql} ORDER BY seq LIMIT ?`, [since, ...w.params, limit + 1]),
   };
   let seq = await currentSeq(db);

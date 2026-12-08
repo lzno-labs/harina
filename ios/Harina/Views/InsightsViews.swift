@@ -104,6 +104,42 @@ enum Smart {
 
 // MARK: - Recurring expenses
 
+/// The person's answer to a detected charge (docs/design/fixed-charge-confirmation.md): only "yes"
+/// counts as fixed, shows in Pagos and alerts the day before.
+enum FixedChoices {
+    static func answered(_ recurring: [Recurring], _ choices: [FixedChoiceItem], space: String) -> [Recurring] {
+        Insights.withChoices(recurring, choices.inSpace(space).map(\.dto))
+    }
+
+    /// Saves "yes" or "no", or removes the answer (nil) so the charge is asked again.
+    @MainActor
+    static func set(_ r: Recurring, _ choice: String?, space: String, context: ModelContext) {
+        let id = Insights.fixedId(r.key)
+        let uid = Spaces.uid(space, id)
+        if let c = try? context.fetch(FetchDescriptor<FixedChoiceItem>(predicate: #Predicate { $0.uid == uid })).first {
+            if let choice {
+                c.choice = choice
+                c.merchant = r.merchant
+                c.deleted = false
+            } else {
+                guard !c.deleted else { return }
+                c.deleted = true
+            }
+            c.touch()
+        } else if let choice {
+            context.insert(FixedChoiceItem(FixedChoiceDTO(id: id, merchant: r.merchant, currency: r.currency, choice: choice,
+                                                          updated_at: SyncRules.now(), space_id: Spaces.wire(space)), dirty: true))
+        } else {
+            return
+        }
+        try? context.save()
+        Task {
+            await SyncService.shared.sync()
+            await Reminders.reschedule()
+        }
+    }
+}
+
 struct FixedRow: View {
     let item: Recurring
     let category: CategoryItem?
@@ -149,6 +185,8 @@ struct FixedRow: View {
 }
 
 struct FixedView: View {
+    @Environment(\.modelContext) private var context
+    @Query(filter: #Predicate<FixedChoiceItem> { $0.deleted == false }) private var choices: [FixedChoiceItem]
     @Query(filter: #Predicate<Movement> { $0.deleted == false }) private var allMovements: [Movement]
     @AppStorage("space") private var spaceM = ""
     private var movements: [Movement] { allMovements.inSpace(Spaces.valid(spaceM)) }
@@ -158,13 +196,16 @@ struct FixedView: View {
 
     var body: some View {
         let brain = Smart.brain(movements: movements, categories: categories)
-        let items = brain.recurring
+        let all = FixedChoices.answered(brain.recurring, choices, space: Spaces.valid(spaceM))
+        let items = all.filter { $0.choice == "yes" }
+        let ask = all.filter { $0.choice == nil }
+        let rejected = all.filter { $0.choice == "no" }
         let totals = Dictionary(grouping: items, by: \.currency).mapValues { $0.reduce(Int64(0)) { $0 + $1.monthly } }
         let attention = items.filter { $0.status == .missed || $0.priceChange != nil }
         let upcoming = items.filter { $0.status != .missed && $0.priceChange == nil }
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
-                if items.isEmpty {
+                if all.isEmpty {
                     EmptyState(emoji: "🔁", title: "fixed.emptyTitle", text: "fixed.empty").card()
                 } else {
                     ForEach(totals.keys.sorted(), id: \.self) { cur in
@@ -176,8 +217,12 @@ struct FixedView: View {
                         }
                         .card()
                     }
-                    if !attention.isEmpty { section("fixed.attention", attention, brain) }
-                    if !upcoming.isEmpty { section("fixed.upcoming", upcoming, brain) }
+                    if !ask.isEmpty {
+                        section("fixed.ask", ask, brain, hint: "fixed.askHint", buttons: [("fixed.yes", "yes"), ("fixed.no", "no")])
+                    }
+                    if !attention.isEmpty { section("fixed.attention", attention, brain, buttons: [("fixed.notFixed", "no")]) }
+                    if !upcoming.isEmpty { section("fixed.upcoming", upcoming, brain, buttons: [("fixed.notFixed", "no")]) }
+                    if !rejected.isEmpty { section("fixed.rejected", rejected, brain, buttons: [("fixed.undo", nil)]) }
                     Text("fixed.how").font(.footnote).foregroundStyle(.secondary)
                 }
             }
@@ -188,10 +233,24 @@ struct FixedView: View {
         .navigationTitle("fixed.title")
     }
 
-    private func section(_ title: LocalizedStringKey, _ list: [Recurring], _ brain: Brain) -> some View {
+    private func section(_ title: LocalizedStringKey, _ list: [Recurring], _ brain: Brain, hint: LocalizedStringKey? = nil,
+                         buttons: [(label: LocalizedStringKey, choice: String?)]) -> some View {
         VStack(alignment: .leading, spacing: 12) {
             Text(title).font(.headline)
-            ForEach(list) { r in FixedRow(item: r, category: brain.category(r.categoryId)) }
+            if let hint { Text(hint).font(.footnote).foregroundStyle(.secondary) }
+            ForEach(list) { r in
+                VStack(alignment: .leading, spacing: 8) {
+                    FixedRow(item: r, category: brain.category(r.categoryId))
+                    HStack(spacing: 8) {
+                        ForEach(Array(buttons.enumerated()), id: \.offset) { _, b in
+                            Button(b.label) {
+                                withAnimation(.snappy) { FixedChoices.set(r, b.choice, space: Spaces.valid(spaceM), context: context) }
+                            }
+                            .buttonStyle(ChipStyle())
+                        }
+                    }
+                }
+            }
         }
         .card()
     }

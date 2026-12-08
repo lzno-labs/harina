@@ -231,6 +231,25 @@ export function detectRecurring(txs, now = new Date()) {
   return out.sort((a, b) => cmp(a.next, b.next) || cmp(a.key, b.key));
 }
 
+// ---------- the person's answer: fixed or not (docs/design/fixed-charge-confirmation.md) ----------
+
+/** The synced id of the answer for a detected charge: same on the server, the web and the iPhone. */
+export function fixedId(key) {
+  const bar = key.lastIndexOf("|");
+  const words = key.slice(0, bar).replace(/ /g, "-").slice(0, 60);
+  return `${words}_${key.slice(bar + 1)}`;
+}
+
+/**
+ * Detected charges with the person's answer: `choice` is "yes", "no" or null (not answered yet).
+ * `choices` are fixed_choices rows; deleted ones do not count.
+ */
+export function withChoices(recurring, choices) {
+  const by = new Map();
+  for (const c of choices) if (!c.deleted) by.set(c.id, c.choice);
+  return recurring.map((r) => ({ ...r, choice: by.get(fixedId(r.key)) ?? null }));
+}
+
 /**
  * Month-end estimate for one currency, from day 3 of the current month:
  * spent so far + fixed charges still due this month + daily variable spending times days left.

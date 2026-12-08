@@ -173,4 +173,28 @@ final class PlanToolsTests: XCTestCase {
         let old = try JSONDecoder().decode(SyncRecords.self, from: Data(#"{"accounts":[]}"#.utf8))
         XCTAssertTrue(old.plan_lines.isEmpty && old.yearly_expenses.isEmpty)
     }
+
+    // docs/design/fixed-charge-confirmation.md: same ids as tests/fixed-choices.test.js.
+    func testFixedChoicesMatchTheWeb() throws {
+        XCTAssertEqual(Insights.fixedId("eco carwash|CRC"), "eco-carwash_CRC")
+        let long = Insights.fixedId(Array(repeating: "a", count: 50).joined(separator: " ") + "|USD")
+        XCTAssertTrue(long.count <= 64 && long.hasSuffix("_USD"))
+        let now = Date()
+        func charge(_ id: String, _ merchant: String, _ amount: Int64, _ daysAgo: Double) -> TransactionDTO {
+            TransactionDTO(id: id, kind: "expense", amount_minor: amount, currency: "CRC", merchant: merchant, source: "manual",
+                           occurred_at: ISODate.string(now.addingTimeInterval(-daysAgo * 86_400)), updated_at: 1)
+        }
+        let txs = [charge("a", "Netflix", 5490, 61), charge("b", "Netflix", 5490, 31), charge("c", "Netflix", 5490, 1),
+                   charge("d", "Eco Carwash", 7700, 40), charge("e", "Eco Carwash", 7700, 10)]
+        let rec = Insights.recurring(txs, now: now)
+        XCTAssertEqual(rec.count, 2)
+        let out = Insights.withChoices(rec, [
+            FixedChoiceDTO(id: "netflix_CRC", merchant: "Netflix", currency: "CRC", choice: "yes", updated_at: 1),
+            FixedChoiceDTO(id: "eco-carwash_CRC", merchant: "Eco Carwash", currency: "CRC", choice: "no", updated_at: 1, deleted: 1),
+        ])
+        XCTAssertEqual(out.first { $0.merchant == "Netflix" }?.choice, "yes")
+        XCTAssertNil(out.first { $0.merchant == "Eco Carwash" }?.choice)
+        let old = try JSONDecoder().decode(SyncRecords.self, from: Data(#"{"accounts":[]}"#.utf8))
+        XCTAssertTrue(old.fixed_choices.isEmpty)
+    }
 }
