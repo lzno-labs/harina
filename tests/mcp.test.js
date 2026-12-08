@@ -46,11 +46,14 @@ test("legacy clients: initialize, notifications, tools", async () => {
     "get_month_summary", "search_transactions", "list_recurring", "list_to_review", "list_categories", "list_accounts",
     "get_plan", "list_yearly_expenses", "list_budgets", "list_pots", "list_reminders", "get_upcoming", "simulate_loan_payment",
     "reconcile_statement", "add_transaction", "add_transactions", "set_account_balance", "categorize_transaction",
+    "update_transactions", "delete_transactions", "save_category",
     "save_account", "save_plan_lines", "copy_plan", "save_yearly_expenses", "save_budget", "save_pot", "save_reminder",
   ]);
   const ann = Object.fromEntries(list.result.tools.map((x) => [x.name, x.annotations]));
   assert.deepEqual([ann.save_plan_lines.idempotentHint, ann.save_plan_lines.destructiveHint], [true, true]);
-  assert.deepEqual([ann.save_pot.idempotentHint, ann.save_pot.destructiveHint], [true, false]);
+  assert.deepEqual([ann.save_pot.idempotentHint, ann.save_pot.destructiveHint], [true, true]);
+  assert.deepEqual([ann.delete_transactions.idempotentHint, ann.delete_transactions.destructiveHint], [true, true]);
+  assert.deepEqual([ann.save_category.idempotentHint, ann.save_category.destructiveHint], [true, true]);
   assert.equal(ann.add_transaction.idempotentHint, false);
   assert.equal(list.result.tools[0].title, "Resumen del mes");
 });
