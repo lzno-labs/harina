@@ -3,7 +3,7 @@ import { applyI18n, loadLocale, region, t } from "./i18n.js";
 import { formatMoney, minorToInput, parseAmount } from "./money.js";
 import { createPasskey, getPasskey, supported } from "./webauthn.js";
 import qrcode from "./vendor/qrcode-generator-2.0.4.js";
-import { budgetStatus, calibrate, cardCycle, copyPlan, decide, detectRecurring, liveStats, loanProjection, merchantKey, planStatus, potAccounts, potBalance, projectMonth, reminderStatus, trainCategoryModel, yearlySetAside, yearlyStatus } from "./insights.js";
+import { budgetStatus, calibrate, cardCycle, copyPlan, decide, detectRecurring, fixedId, liveStats, loanProjection, merchantKey, planStatus, potAccounts, potBalance, projectMonth, reminderStatus, trainCategoryModel, withChoices, yearlySetAside, yearlyStatus } from "./insights.js";
 
 const CURRENCIES = ["CRC", "USD"];
 const state = {
@@ -19,12 +19,13 @@ const state = {
   devices: [],
   connections: 0,
   // Every row of every space the person is in, keyed by "space:id" (docs/design/people-and-spaces.md).
-  all: { accounts: new Map(), categories: new Map(), transactions: new Map(), reminders: new Map(), budgets: new Map(), pots: new Map(), plan_lines: new Map(), yearly_expenses: new Map() },
+  all: { accounts: new Map(), categories: new Map(), transactions: new Map(), reminders: new Map(), budgets: new Map(), pots: new Map(), plan_lines: new Map(), yearly_expenses: new Map(), fixed_choices: new Map() },
   reminders: new Map(),
   budgets: new Map(),
   pots: new Map(),
   plan_lines: new Map(),
   yearly_expenses: new Map(),
+  fixed_choices: new Map(),
   prefill: null,
   spaces: [],
   space: null,
@@ -193,7 +194,8 @@ function insights() {
   insightsCache = {
     model: trainCategoryModel(txs, active),
     calibration: calibrate(txs, active),
-    recurring: detectRecurring(txs, new Date()),
+    // With the person's answer: only "yes" counts as fixed (docs/design/fixed-charge-confirmation.md).
+    recurring: withChoices(detectRecurring(txs, new Date()), [...state.fixed_choices.values()]),
     stats: liveStats(txs),
   };
   return insightsCache;
@@ -667,7 +669,7 @@ function viewMonth() {
 
   // «How am I doing?» (docs/design/ux-journeys.md): one sentence, what was spent against the plan,
   // and the one close number the plan page and the assistant also show.
-  const projection = isThis ? projectMonth(liveTx(), insights().recurring, cur, now) : null;
+  const projection = isThis ? projectMonth(liveTx(), insights().recurring.filter((r) => r.choice !== "no"), cur, now) : null;
   const plan = planStatus(live(state.plan_lines).filter((l) => l.month === state.month), live(state.yearly_expenses), liveTx(), state.month)
     .byCurrency.find((c) => c.currency === cur);
   const planned = plan && plan.level !== "none";
@@ -790,9 +792,13 @@ function nudgeCard(cur) {
     h("section", { class: "card nudge" }, h("h2", { text: title }), h("p", { class: "muted", text }),
       h("div", { class: "nudge-actions" }, ...actions,
         h("button", { class: "btn ghost", text: t("nudge.notNow"), onclick: () => (dismiss(seenKey(key)), router()) })));
-  const fixed = insights().recurring.find((r) => !dismissed(seenKey(`fixed:${r.key}`)));
+  // A charge that repeats is only a suggestion until the person says whether it is fixed.
+  const fixed = insights().recurring.find((r) => r.choice === null && !dismissed(seenKey(`ask:${r.key}`)));
   if (fixed) {
-    return card(`fixed:${fixed.key}`, t("nudge.fixedTitle", { merchant: fixed.merchant }), t("nudge.fixedText", { amount: money(fixed.monthly, fixed.currency) }));
+    return card(`ask:${fixed.key}`, t("nudge.fixedTitle", { merchant: fixed.merchant }),
+      t("nudge.fixedText", { count: fixed.count, cadence: t(CADENCE_KEY[fixed.cadence]), amount: money(fixed.amount, fixed.currency) }),
+      h("button", { class: "btn", text: t("nudge.fixedYes"), onclick: () => guarded(async () => (await setFixed(fixed, "yes"), router())) }),
+      h("button", { class: "btn", text: t("nudge.fixedNo"), onclick: () => guarded(async () => (await setFixed(fixed, "no"), router())) }));
   }
   const month = liveTx().filter((tx) => tx.kind === "expense" && tx.currency === cur && localMonth(tx.occurred_at) === ym);
   if (!live(state.budgets).length && month.length >= 10 && !dismissed(seenKey(`budget:${state.space}`))) {
@@ -917,7 +923,18 @@ function whenLabel(r) {
   return t("fixed.on", { date: new Intl.DateTimeFormat(region, { day: "numeric", month: "short" }).format(new Date(r.next)) });
 }
 
-function fixedRow(r) {
+/** Saves the person's answer for a detected charge, or removes it (null) so it is asked again. */
+async function setFixed(r, choice) {
+  const id = fixedId(r.key);
+  const existing = state.fixed_choices.get(id);
+  if (choice === null) {
+    if (existing && !existing.deleted) await save("fixed_choices", { ...existing, deleted: true });
+    return;
+  }
+  await save("fixed_choices", { ...(existing ?? { id }), merchant: r.merchant, currency: r.currency, choice, deleted: false });
+}
+
+function fixedRow(r, ...actions) {
   const c = state.categories.get(r.categoryId);
   return h(
     "div",
@@ -939,6 +956,7 @@ function fixedRow(r) {
       money(r.amount, r.currency),
       r.priceChange ? h("small", { class: "up", text: t("fixed.priceUp", { from: money(r.priceChange.from, r.currency) }) }) : null,
     ),
+    actions.length ? h("div", { class: "fixed-actions" }, ...actions) : null,
   );
 }
 
@@ -1123,7 +1141,7 @@ function payments() {
     const st = yearlyStatus(y);
     return { days: st.days, paid: st.status === "paid", amount: { [y.currency]: y.amount_minor }, el: yearlyRow(y, st) };
   });
-  const fixed = insights().recurring.map((r) => ({ days: r.daysToNext, paid: false, auto: true, amount: { [r.currency]: r.amount }, el: fixedRow(r) }));
+  const fixed = insights().recurring.filter((r) => r.choice === "yes").map((r) => ({ days: r.daysToNext, paid: false, auto: true, amount: { [r.currency]: r.amount }, el: fixedRow(r) }));
   return [...reminders, ...cards, ...yearly, ...fixed].sort((a, b) => a.days - b.days);
 }
 
@@ -1193,26 +1211,36 @@ function payReminder(r) {
 }
 
 function viewFixed() {
-  const rec = insights().recurring;
+  const all = insights().recurring;
+  const rec = all.filter((r) => r.choice === "yes");
+  const ask = all.filter((r) => r.choice === null);
+  const no = all.filter((r) => r.choice === "no");
   const totals = {};
   for (const r of rec) totals[r.currency] = (totals[r.currency] ?? 0) + r.monthly;
-  const section = (title, list) => (list.length ? h("section", { class: "card" }, h("div", { class: "card-head" }, h("h2", { text: title })), list.map(fixedRow)) : null);
+  const answer = (r, choice) => () => guarded(async () => (await setFixed(r, choice), viewFixed()));
+  const button = (text, onclick) => h("button", { class: "btn", text, onclick });
+  const section = (title, list, row = fixedRow, hint = null) =>
+    (list.length ? h("section", { class: "card" }, h("div", { class: "card-head" }, h("h2", { text: title })), hint ? h("p", { class: "muted", text: hint }) : null, list.map((r) => row(r))) : null);
   render(
     h("div", { class: "page-head" }, h("div", {}, h("p", { class: "eyebrow", text: t("fixed.subtitle") }), h("h1", { text: t("fixed.title") }))),
-    rec.length
+    all.length
       ? [
-          h(
-            "div",
-            { class: "grid two-up" },
-            Object.entries(totals).map(([cur, v]) =>
-              h("section", { class: "card stat" }, h("span", { text: t("fixed.monthlyTotal", { currency: cur }) }), h("b", { class: "num", text: money(v, cur) }), h("small", { class: "num", text: t("fixed.yearlyTotal", { amount: money(v * 12, cur) }) })),
-            ),
-          ),
+          rec.length
+            ? h(
+                "div",
+                { class: "grid two-up" },
+                Object.entries(totals).map(([cur, v]) =>
+                  h("section", { class: "card stat" }, h("span", { text: t("fixed.monthlyTotal", { currency: cur }) }), h("b", { class: "num", text: money(v, cur) }), h("small", { class: "num", text: t("fixed.yearlyTotal", { amount: money(v * 12, cur) }) })),
+                ),
+              )
+            : null,
           h(
             "div",
             { class: "grid" },
-            section(t("fixed.attention"), rec.filter((r) => r.status === "missed" || r.priceChange)),
-            section(t("fixed.upcoming"), rec.filter((r) => r.status !== "missed" && !r.priceChange)),
+            section(t("fixed.ask"), ask, (r) => fixedRow(r, button(t("fixed.yes"), answer(r, "yes")), button(t("fixed.no"), answer(r, "no"))), t("fixed.askHint")),
+            section(t("fixed.attention"), rec.filter((r) => r.status === "missed" || r.priceChange), (r) => fixedRow(r, button(t("fixed.notFixed"), answer(r, "no")))),
+            section(t("fixed.upcoming"), rec.filter((r) => r.status !== "missed" && !r.priceChange), (r) => fixedRow(r, button(t("fixed.notFixed"), answer(r, "no")))),
+            section(t("fixed.rejected"), no, (r) => fixedRow(r, button(t("fixed.undo"), answer(r, null)))),
           ),
           h("p", { class: "eyebrow", text: t("fixed.how") }),
         ]

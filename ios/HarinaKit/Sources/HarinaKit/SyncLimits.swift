@@ -99,12 +99,21 @@ public extension YearlyExpenseDTO {
     }
 }
 
+public extension FixedChoiceDTO {
+    func clipped() -> FixedChoiceDTO {
+        var f = self
+        f.merchant = SyncLimits.clip(merchant, 200)
+        return f
+    }
+}
+
 public extension SyncRecords {
     func clipped() -> SyncRecords {
         SyncRecords(accounts: accounts.map { $0.clipped() }, categories: categories.map { $0.clipped() },
                     transactions: transactions.map { $0.clipped() }, reminders: reminders.map { $0.clipped() },
                     budgets: budgets.map { $0.clipped() }, pots: pots.map { $0.clipped() },
-                    plan_lines: plan_lines.map { $0.clipped() }, yearly_expenses: yearly_expenses.map { $0.clipped() })
+                    plan_lines: plan_lines.map { $0.clipped() }, yearly_expenses: yearly_expenses.map { $0.clipped() },
+                    fixed_choices: fixed_choices.map { $0.clipped() })
     }
 
     /// Pushes of at most `size` records (the server takes 500). Accounts, categories, reminders,
@@ -129,6 +138,7 @@ public extension SyncRecords {
         for x in pots { add { $0.pots.append(x) } }
         for x in plan_lines { add { $0.plan_lines.append(x) } }
         for x in yearly_expenses { add { $0.yearly_expenses.append(x) } }
+        for x in fixed_choices { add { $0.fixed_choices.append(x) } }
         for x in transactions { add { $0.transactions.append(x) } }
         if count > 0 { out.append(current) }
         return out

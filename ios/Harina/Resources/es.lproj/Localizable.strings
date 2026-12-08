@@ -289,6 +289,13 @@
 "fixed.yearlyTotal %@" = "%@ al año";
 "fixed.attention" = "Para revisar";
 "fixed.upcoming" = "Próximos cobros";
+"fixed.ask" = "¿Son fijos?";
+"fixed.askHint" = "Se repiten, pero solo cuentan como fijos los que confirmes: esos salen en tus pagos y avisan un día antes.";
+"fixed.yes" = "Sí, es fijo";
+"fixed.no" = "No";
+"fixed.notFixed" = "No es fijo";
+"fixed.rejected" = "No son fijos";
+"fixed.undo" = "Deshacer";
 "fixed.weekly" = "cada semana";
 "fixed.monthly" = "cada mes";
 "fixed.yearly" = "cada año";
@@ -301,7 +308,7 @@
 "fixed.priceUp %@" = "antes %@";
 "fixed.emptyTitle" = "Todavía no hay fijos";
 "fixed.empty" = "Cuando un mismo comercio te cobre parecido dos veces con un mes (o una semana, o un año) de diferencia, aparece aquí solo.";
-"fixed.how" = "Harina detecta los cobros que se repiten con el mismo comercio y un monto parecido. «Probable» significa que solo vio dos cobros.";
+"fixed.how" = "Harina detecta los cobros que se repiten con el mismo comercio y un monto parecido, y te pregunta si son fijos. «Probable» significa que solo vio dos cobros.";
 
 "auto.title" = "Categoría automática";
 "auto.toggle" = "Categorizar sola";
@@ -510,9 +517,10 @@
 "onboarding.bills.phone" = "Celular";
 "onboarding.bills.day %@ %lld" = "%1$@: día %2$lld";
 "onboarding.faceid.toggle" = "Proteger Harina con Face ID";
-"nudge.fixedTitle %@" = "Encontramos %@";
-"nudge.fixedText %@" = "Se repite cada mes, unos %@. Te avisaremos un día antes de cada cobro.";
-"nudge.ok" = "Entendido";
+"nudge.fixedTitle %@" = "¿%@ es un cobro fijo?";
+"nudge.fixedText %lld %@ %@" = "Lo vimos %1$lld veces, %2$@, unos %3$@. Si es fijo, sale en tus pagos y te avisamos un día antes.";
+"nudge.fixedYes" = "Sí, es fijo";
+"nudge.fixedNo" = "No";
 "nudge.budgetTitle" = "¿Le pones un tope?";
 "nudge.budgetText %@ %@" = "Llevas %1$@ en %2$@ este mes. Un sobre te dice cuánto te queda.";
 "nudge.budgetCreate %@" = "Crear sobre de %@";

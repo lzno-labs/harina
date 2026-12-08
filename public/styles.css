@@ -448,6 +448,9 @@ dialog.sheet::backdrop { background: rgba(5, 6, 12, 0.55); backdrop-filter: blur
 .fixed-total b { font-size: 24px; letter-spacing: -0.03em; }
 .fixed-total span { color: var(--muted); font-size: 13px; font-weight: 600; }
 .fixed-row:hover { background: transparent; }
+.fixed-row:has(.fixed-actions) { grid-template-columns: auto 1fr auto; row-gap: 8px; }
+.fixed-actions { grid-column: 2 / -1; display: flex; gap: 8px; flex-wrap: wrap; }
+.fixed-actions .btn { padding: 8px 14px; min-height: 0; font-size: 14px; }
 .when.soon { color: var(--brand-2); font-weight: 700; }
 .when.missed { color: var(--warn); font-weight: 700; }
 .tx .amt small.up { color: var(--warn); }

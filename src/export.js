@@ -17,8 +17,8 @@ export async function exportJson(db, spaces) {
   if (!spaces?.length) throw new Error("no spaces");
   const w = `space_id IN (${spaces.map(() => "?").join(",")})`;
   const live = (t) => db.all(`SELECT * FROM ${t} WHERE deleted = 0 AND ${w} ORDER BY ${t === "transactions" ? "occurred_at" : "id"}`, spaces);
-  const [accounts, categories, transactions, reminders, budgets, pots, planLines, yearly] = await Promise.all(
-    ["accounts", "categories", "transactions", "reminders", "budgets", "pots", "plan_lines", "yearly_expenses"].map(live),
+  const [accounts, categories, transactions, reminders, budgets, pots, planLines, yearly, fixedChoices] = await Promise.all(
+    ["accounts", "categories", "transactions", "reminders", "budgets", "pots", "plan_lines", "yearly_expenses", "fixed_choices"].map(live),
   );
   const ids = (v) => (v ? JSON.parse(v) : []);
   const strip = ({ seq: _s, deleted: _d, ...r }) => r;
@@ -35,6 +35,7 @@ export async function exportJson(db, spaces) {
     pots: pots.map(strip),
     plan_lines: planLines.map((l) => ({ ...strip(l), category_ids: ids(l.category_ids), amount: formatMinor(l.amount_minor, l.currency) })),
     yearly_expenses: yearly.map((y) => ({ ...strip(y), category_ids: ids(y.category_ids), amount: formatMinor(y.amount_minor, y.currency) })),
+    fixed_choices: fixedChoices.map(strip),
   };
 }
 
@@ -78,7 +79,7 @@ export async function exportCsv(db, spaces, lang = "es") {
 /** Deletes every movement, category and account of a space (as tombstones, so iPhones sync the deletion). */
 export async function deleteAllData(db, space) {
   const stmts = [];
-  for (const t of ["transactions", "categories", "accounts", "reminders", "budgets", "pots", "plan_lines", "yearly_expenses"]) {
+  for (const t of ["transactions", "categories", "accounts", "reminders", "budgets", "pots", "plan_lines", "yearly_expenses", "fixed_choices"]) {
     const ids = (await db.all(`SELECT id FROM ${t} WHERE deleted = 0 AND space_id = ?`, [space])).map((r) => r.id);
     for (const id of ids) {
       stmts.push({ sql: "UPDATE meta SET value = value + 1 WHERE key = 'seq'", params: [] });
@@ -91,6 +92,7 @@ export async function deleteAllData(db, space) {
         pots: ", name = '', goal_minor = NULL, account_id = NULL, account_ids = NULL",
         plan_lines: ", name = '', amount_minor = 0, owner = NULL, note = NULL, category_ids = NULL",
         yearly_expenses: ", name = '', amount_minor = 1, owner = NULL, note = NULL, category_ids = NULL",
+        fixed_choices: ", merchant = NULL",
       }[t];
       stmts.push({
         sql: `UPDATE ${t} SET deleted = 1, updated_at = ?, seq = (SELECT value FROM meta WHERE key = 'seq')${blank} WHERE space_id = ? AND id = ?`,

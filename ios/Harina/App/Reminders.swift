@@ -34,7 +34,12 @@ enum Reminders {
 
         if fixedAlerts {
             let movements = (try? context.fetch(FetchDescriptor<Movement>(predicate: #Predicate { $0.deleted == false }))) ?? []
-            for r in Insights.recurring(movements.map(\.dto), now: now) where r.status != .missed {
+            let choices = (try? context.fetch(FetchDescriptor<FixedChoiceItem>(predicate: #Predicate { $0.deleted == false }))) ?? []
+            // Each space's charges with its own answers; only the confirmed ones alert (docs/design/fixed-charge-confirmation.md).
+            let confirmed = Dictionary(grouping: movements, by: \.space).flatMap { space, list in
+                FixedChoices.answered(Insights.recurring(list.map(\.dto), now: now), choices, space: space).filter { $0.choice == "yes" }
+            }
+            for r in confirmed where r.status != .missed {
                 guard let next = ISODate.date(r.next), let dayBefore = cal.date(byAdding: .day, value: -1, to: cal.startOfDay(for: next)),
                       let when = at(dayBefore), when > now, when < now.addingTimeInterval(35 * 86400) else { continue }
                 let money = Formatting.money(r.amount, r.currency)

@@ -349,6 +349,13 @@
     "yearlyTotal": "{amount} al año",
     "attention": "Para revisar",
     "upcoming": "Próximos cobros",
+    "ask": "¿Son fijos?",
+    "askHint": "Se repiten, pero solo cuentan como fijos los que confirmes: esos salen en tus pagos y avisan un día antes.",
+    "yes": "Sí, es fijo",
+    "no": "No",
+    "notFixed": "No es fijo",
+    "rejected": "No son fijos",
+    "undo": "Deshacer",
     "weekly": "cada semana",
     "monthly": "cada mes",
     "yearly": "cada año",
@@ -361,7 +368,7 @@
     "priceUp": "antes {from}",
     "emptyTitle": "Todavía no hay fijos",
     "empty": "Cuando un mismo comercio te cobre parecido dos veces con un mes (o una semana, o un año) de diferencia, aparece aquí solo.",
-    "how": "Harina detecta los cobros que se repiten con el mismo comercio y un monto parecido. «Probable» significa que solo vio dos cobros."
+    "how": "Harina detecta los cobros que se repiten con el mismo comercio y un monto parecido, y te pregunta si son fijos. «Probable» significa que solo vio dos cobros."
   },
   "auto": {
     "title": "Categoría automática",
@@ -391,7 +398,11 @@
       },
       "list_recurring": {
         "title": "Gastos fijos",
-        "description": "Cobros que se repiten detectados por Harina (suscripciones, servicios, alquiler): monto, frecuencia, próximo cobro, si no se cobró o si subió de precio."
+        "description": "Cobros que se repiten detectados por Harina (suscripciones, servicios, alquiler): monto, frecuencia, próximo cobro, si no se cobró o si subió de precio. fixed dice si la persona confirmó que es fijo (true), dijo que no (false) o todavía no respondió (null): solo los confirmados avisan y salen en sus pagos. Pregúntale por los que no ha respondido."
+      },
+      "set_recurring": {
+        "title": "Confirmar un gasto fijo",
+        "description": "Guarda la respuesta de la persona sobre un cobro que se repite: fixed true si es fijo (sale en sus pagos y avisa un día antes), false si no lo es (no vuelve a preguntar ni avisa), o null para deshacer y que vuelva a preguntar. Úsalo solo con lo que la persona dijo."
       },
       "list_to_review": {
         "title": "Por revisar",
@@ -508,6 +519,8 @@
       "date": "Fecha AAAA-MM-DD o fecha y hora ISO; por defecto ahora",
       "note": "Nota opcional",
       "transaction_id": "Id del movimiento",
+      "recurring_merchant": "Comercio del cobro tal como lo da list_recurring",
+      "recurring_fixed": "true si es fijo, false si no lo es, null para deshacer la respuesta",
       "account": "Id, nombre o tarjeta de la cuenta (ver list_accounts)",
       "space": "Id o nombre del espacio; por defecto el personal",
       "lines": "Líneas del estado de cuenta, hasta 300",
@@ -613,6 +626,8 @@
       "tooManyItems": "Son demasiados: envía hasta 100 por llamada.",
       "repeated": "Repite otro elemento de la misma llamada.",
       "notFoundItem": "No existe; revisa el id o el nombre con la herramienta de lista.",
+      "recurringNotFound": "No hay un cobro que se repita con ese comercio; revisa el nombre con list_recurring.",
+      "recurringCurrency": "Ese comercio cobra en más de una moneda; di cuál:",
       "name": "Falta el nombre.",
       "priority": "La prioridad debe ser 1, 2, 3 o 4.",
       "monthOfYear": "Falta el mes o no es válido: usa un número de 1 (enero) a 12 (diciembre).",
@@ -785,8 +800,10 @@
     "paidThisMonth": "Pagado este mes (desmárcalo si tocaste «Ya pagué» por error)"
   },
   "nudge": {
-    "fixedTitle": "Encontramos {merchant}",
-    "fixedText": "Se repite cada mes, unos {amount}. En el iPhone te avisaremos un día antes de cada cobro.",
+    "fixedTitle": "¿{merchant} es un cobro fijo?",
+    "fixedText": "Lo vimos {count} veces, {cadence}, unos {amount}. Si es fijo, sale en tus pagos y el iPhone te avisa un día antes.",
+    "fixedYes": "Sí, es fijo",
+    "fixedNo": "No",
     "budgetTitle": "¿Le pones un tope?",
     "budgetText": "Llevas {amount} en {category} este mes. Un sobre te dice cuánto te queda.",
     "budgetCreate": "Crear sobre de {amount}",

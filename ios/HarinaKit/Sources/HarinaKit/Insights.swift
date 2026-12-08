@@ -248,6 +248,8 @@ public struct Recurring: Sendable, Identifiable {
     public var priceChange: PriceChange?
     public var categoryId: String?
     public var monthly: Int64
+    /// The person's answer: "yes" (fixed), "no", or nil (not answered yet). Set by `Insights.withChoices`.
+    public var choice: String? = nil
 }
 
 public struct MonthProjection: Sendable, Equatable {
@@ -258,6 +260,25 @@ public struct MonthProjection: Sendable, Equatable {
 }
 
 public enum Insights {
+    /// The synced id of the person's answer for a detected charge (docs/design/fixed-charge-confirmation.md):
+    /// the merchant words joined with "-", cut to 60 characters, then "_" and the currency. Same as public/insights.js.
+    public static func fixedId(_ key: String) -> String {
+        guard let bar = key.lastIndex(of: "|") else { return String(key.prefix(64)) }
+        let words = String(key[..<bar]).replacingOccurrences(of: " ", with: "-").prefix(60)
+        return "\(words)_\(key[key.index(after: bar)...])"
+    }
+
+    /// Detected charges with the person's answer; deleted answers do not count.
+    public static func withChoices(_ recurring: [Recurring], _ choices: [FixedChoiceDTO]) -> [Recurring] {
+        var by: [String: String] = [:]
+        for c in choices where (c.deleted ?? 0) == 0 { by[c.id] = c.choice }
+        return recurring.map { r in
+            var x = r
+            x.choice = by[fixedId(r.key)]
+            return x
+        }
+    }
+
     private static func median(_ xs: [Double]) -> Double {
         let s = xs.sorted()
         let m = s.count / 2

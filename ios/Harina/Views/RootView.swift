@@ -146,6 +146,7 @@ struct MonthView: View {
     @EnvironmentObject private var sync: SyncService
     @Query(filter: #Predicate<PlanLineItem> { $0.deleted == false }) private var allLines: [PlanLineItem]
     @Query(filter: #Predicate<YearlyItem> { $0.deleted == false }) private var allYearly: [YearlyItem]
+    @Query(filter: #Predicate<FixedChoiceItem> { $0.deleted == false }) private var allChoices: [FixedChoiceItem]
     @State private var month = Calendar.current.dateInterval(of: .month, for: Date())!
     @State private var currency: String?
     @State private var showPlan = false
@@ -178,8 +179,10 @@ struct MonthView: View {
         let earned = total("income", in: inMonth)
         let pending = movements.filter(\.isPendingReview).count
         let brain = Smart.brain(movements: movements, categories: categories)
+        // With the person's answers: «no» stays out of the estimate (docs/design/fixed-charge-confirmation.md).
+        let recurring = FixedChoices.answered(brain.recurring, allChoices, space: Spaces.valid(spaceM))
         let projection = month.contains(Date())
-            ? Insights.projectMonth(movements.map(\.dto), recurring: brain.recurring, currency: cur) : nil
+            ? Insights.projectMonth(movements.map(\.dto), recurring: recurring.filter { $0.choice != "no" }, currency: cur) : nil
         let ym = MoneyTools.month(month.start)
         let here = Spaces.valid(spaceM)
         let plan = PlanTools.plan(allLines.inSpace(here).filter { $0.month == ym }.map(\.dto), yearly: allYearly.inSpace(here).map(\.dto),
@@ -194,7 +197,7 @@ struct MonthView: View {
                 TabsNotice(movements: movements)
                 FirstWeekCard()
                 CloseCard(movements: movements)
-                NudgeCard(movements: movements, recurring: brain.recurring, currency: cur)
+                NudgeCard(movements: movements, recurring: recurring, currency: cur)
                 hero(spent: spent, earned: earned, projection: projection, plan: plan)
                 TodayCard(movements: movements, pending: pending) { showReview = true }
                 HomeCard()

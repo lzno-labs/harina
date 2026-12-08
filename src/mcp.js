@@ -1,11 +1,11 @@
 // Remote MCP endpoint (docs/design/mcp.md): JSON-RPC over Streamable HTTP with JSON responses,
 // no sessions. Serves clients on protocol 2026-07-28 (server/discover, version in _meta) and older
 // clients that still open with initialize.
-import { decide as decideCategory, detectRecurring, merchantKey, projectMonth, calibrate, trainCategoryModel } from "../public/insights.js";
+import { decide as decideCategory, detectRecurring, fixedId, merchantKey, projectMonth, calibrate, trainCategoryModel, withChoices } from "../public/insights.js";
 import { formatMinor } from "./export.js";
 import {
-  accountError, accountName, accountOut, balancesOf, categoryError, categoryName, dayIn, findAccount, findCategory, findRow, findSpace, loadData, localNow, localTxs, MAX_BATCH,
-  parseWhen, result, signed, spaceError, spaceOut, spacesFor, str, t, toolError, txOut,
+  accountError, accountName, accountOut, balancesOf, categoryError, categoryName, dayIn, editable, findAccount, findCategory, findRow, findSpace, loadData, localNow, localTxs, MAX_BATCH,
+  newRow, parseWhen, result, saveOne, signed, spaceError, spaceOut, spacesFor, str, t, toolError, txOut,
 } from "./mcp-common.js";
 import { accountDetail, MONEY_READ_TOOLS, MONEY_WRITE_TOOLS } from "./mcp-money.js";
 import { categoryOut, checkPot, KINDS, RECORD_WRITE_TOOLS, setPotAccount } from "./mcp-records.js";
@@ -17,7 +17,7 @@ import { parseAmount } from "../public/money.js";
 export const MODERN_VERSIONS = ["2026-07-28"];
 export const LEGACY_VERSIONS = ["2025-11-25", "2025-06-18", "2025-03-26"];
 const VERSION_KEY = "io.modelcontextprotocol/protocolVersion";
-const SERVER_INFO = { name: "harina", version: "1.8.0" };
+const SERVER_INFO = { name: "harina", version: "1.9.0" };
 
 class RpcError extends Error {
   constructor(code, message, data, status = 200) {
@@ -100,11 +100,12 @@ const BASE_TOOLS = [
     scope: "harina.read",
     inputSchema: { type: "object", properties: { month: str("month", { pattern: "^\\d{4}-\\d{2}$" }) }, additionalProperties: false },
     async run({ db, cfg, who }, args) {
-      const { transactions, categories } = await loadData(db, who);
+      const { transactions, categories, fixed_choices: choices } = await loadData(db, who, ["fixed_choices"]);
       const month = args.month ?? dayIn(cfg.timeZone, new Date().toISOString()).slice(0, 7);
       const cats = new Map(categories.map((c) => [c.id, c]));
       const inMonth = transactions.filter((tx) => dayIn(cfg.timeZone, tx.occurred_at).startsWith(month));
-      const recurring = detectRecurring(transactions, new Date());
+      // Charges the person said are not fixed stay out of the estimate (docs/design/fixed-charge-confirmation.md).
+      const recurring = recurringWithChoices(transactions, choices).filter((r) => r.choice !== "no");
       const byCurrency = {};
       for (const tx of inMonth) {
         const cur = (byCurrency[tx.currency] ??= { spent: 0, income: 0, saved: 0, withdrawn: 0, fromSavings: 0, byCategory: {} });
@@ -191,10 +192,11 @@ const BASE_TOOLS = [
     scope: "harina.read",
     inputSchema: { type: "object", properties: {}, additionalProperties: false },
     async run({ db, who }) {
-      const { transactions, categories } = await loadData(db, who);
+      const { transactions, categories, fixed_choices: choices } = await loadData(db, who, ["fixed_choices"]);
       const cats = new Map(categories.map((c) => [c.id, c]));
-      const rec = detectRecurring(transactions, new Date()).map((r) => ({
+      const rec = recurringWithChoices(transactions, choices).map((r) => ({
         merchant: r.merchant,
+        fixed: r.choice === null ? null : r.choice === "yes",
         amount: formatMinor(r.amount, r.currency),
         currency: r.currency,
         cadence: r.cadence,
@@ -205,7 +207,7 @@ const BASE_TOOLS = [
         price_change: r.priceChange ? { from: formatMinor(r.priceChange.from, r.currency), to: formatMinor(r.priceChange.to, r.currency) } : null,
         category: categoryName(cats.get(r.categoryId)),
       }));
-      return result({ recurring: rec });
+      return result({ recurring: rec, pending_count: rec.filter((r) => r.fixed === null).length });
     },
   },
   {
@@ -545,6 +547,62 @@ const BASE_TOOLS = [
   },
 ];
 
+/** Detected charges with the person's answers from every space; the latest answer wins. */
+function recurringWithChoices(transactions, choices) {
+  return withChoices(detectRecurring(transactions, new Date()), [...choices].sort((a, b) => a.updated_at - b.updated_at));
+}
+
+/** The person's answer to a detected charge: fixed, not fixed, or no answer again (docs/design/fixed-charge-confirmation.md). */
+const SET_RECURRING = {
+  name: "set_recurring",
+  scope: "harina.write",
+  idempotent: true,
+  inputSchema: {
+    type: "object",
+    properties: {
+      merchant: str("recurring_merchant"),
+      currency: str("currency", { enum: ["CRC", "USD"] }),
+      fixed: { type: ["boolean", "null"], description: t("mcp.params.recurring_fixed") },
+    },
+    required: ["merchant", "fixed"],
+    additionalProperties: false,
+  },
+  async run({ db, who }, args) {
+    const { transactions, fixed_choices: choices } = await loadData(db, who, ["fixed_choices"]);
+    const k = merchantKey(args.merchant);
+    const fits = (key, currency) => key === k && (!args.currency || currency === args.currency);
+    const targets = new Map();
+    for (const r of detectRecurring(transactions, new Date())) {
+      if (fits(r.key.slice(0, r.key.lastIndexOf("|")), r.currency)) targets.set(fixedId(r.key), { merchant: r.merchant, currency: r.currency });
+    }
+    for (const c of choices) {
+      if (fits(merchantKey(c.merchant), c.currency)) targets.set(c.id, { merchant: c.merchant, currency: c.currency });
+    }
+    if (!k || !targets.size) return toolError(t("mcp.errors.recurringNotFound"));
+    const currencies = [...new Set([...targets.values()].map((x) => x.currency))];
+    if (currencies.length > 1) return toolError(`${t("mcp.errors.recurringCurrency")} ${currencies.join(", ")}`);
+    const out = [];
+    for (const [id, x] of targets) {
+      const existing = choices.filter((c) => c.id === id).sort((a, b) => b.updated_at - a.updated_at)[0];
+      if (args.fixed === null) {
+        if (!existing) continue;
+        const r = await saveOne(db, who, "fixed_choices", { ...editable(existing), deleted: true });
+        if (r.error) return toolError(r.error);
+      } else {
+        // A new answer goes to the space of the merchant's latest movement, where the charge was found.
+        const last = transactions
+          .filter((tx) => tx.kind === "expense" && tx.currency === x.currency && merchantKey(tx.merchant) === k)
+          .sort((a, b) => (a.occurred_at < b.occurred_at ? 1 : -1))[0];
+        const base = existing ? editable(existing) : { ...newRow(last?.space_id ?? who.personal), id };
+        const r = await saveOne(db, who, "fixed_choices", { ...base, merchant: x.merchant, currency: x.currency, choice: args.fixed ? "yes" : "no" });
+        if (r.error) return toolError(r.error);
+      }
+      out.push({ merchant: x.merchant, currency: x.currency, fixed: args.fixed });
+    }
+    return result({ saved: out });
+  },
+};
+
 const at = (name) => BASE_TOOLS.findIndex((tool) => tool.name === name);
 
 /** Reading first (summary, movements, accounts, then the plan and money tools), then writing. */
@@ -552,6 +610,7 @@ export const TOOLS = [
   ...BASE_TOOLS.slice(0, at("list_accounts") + 1),
   ...MONEY_READ_TOOLS,
   ...BASE_TOOLS.slice(at("list_accounts") + 1),
+  SET_RECURRING,
   ...RECORD_WRITE_TOOLS,
   ...MONEY_WRITE_TOOLS,
 ];
