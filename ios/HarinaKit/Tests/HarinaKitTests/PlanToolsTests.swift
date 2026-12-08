@@ -43,7 +43,7 @@ final class PlanToolsTests: XCTestCase {
             tx("4", amount: 30000), tx("5", "income", amount: 1_100_000), tx("6", amount: 1, cat: "sup", at: "2026-11-30T12:00:00Z"),
             tx("7", "saving", amount: 50000),
         ]
-        let st = PlanTools.plan(lines, yearly: ys, txs, month: "2026-12", calendar: utc)
+        let st = PlanTools.plan(lines, yearly: ys, txs, month: "2026-12", now: at("2026-12-15"), calendar: utc)
         let crc = st.byCurrency.first { $0.currency == "CRC" }!
         XCTAssertEqual(crc.plannedIncome, 1_000_000)
         XCTAssertEqual(crc.plannedExpense, 800_000)
@@ -66,10 +66,24 @@ final class PlanToolsTests: XCTestCase {
         XCTAssertEqual(crc.level, .watch)
         XCTAssertEqual(st.byCurrency.first { $0.currency == "USD" }?.plannedClose, -5200)
         XCTAssertEqual(st.byCurrency.first { $0.currency == "USD" }?.level, .over)
-        let ok = PlanTools.plan([line("i", "income", 800_000), line("s", "expense", 300_000, cats: ["sup"])], yearly: [], txs, month: "2026-12", calendar: utc)
+        let ok = PlanTools.plan([line("i", "income", 800_000), line("s", "expense", 300_000, cats: ["sup"])], yearly: [], txs, month: "2026-12", now: at("2026-12-15"), calendar: utc)
         XCTAssertEqual(ok.byCurrency[0].estimatedClose, 550_000)
         XCTAssertEqual(ok.byCurrency[0].level, .ok)
-        XCTAssertEqual(PlanTools.plan([], yearly: [], txs, month: "2026-12", calendar: utc).byCurrency[0].level, PlanTools.PlanLevel.none)
+        XCTAssertEqual(PlanTools.plan([], yearly: [], txs, month: "2026-12", now: at("2026-12-15"), calendar: utc).byCurrency[0].level, PlanTools.PlanLevel.none)
+        // Plan lines are the envelopes.
+        XCTAssertEqual(st.lineStatus["s"]?.level, .warn)
+        XCTAssertEqual(st.lineStatus["f"]?.left, -50000)
+        XCTAssertEqual(st.lineStatus["f"]?.level, .over)
+        XCTAssertNil(st.lineStatus["c"])
+        XCTAssertFalse(st.closed)
+        // Once the month ended it closes at what happened.
+        let done = PlanTools.plan(lines, yearly: ys, txs, month: "2026-12", now: at("2027-01-05"), calendar: utc)
+        let crcDone = done.byCurrency.first { $0.currency == "CRC" }!
+        XCTAssertTrue(done.closed)
+        XCTAssertEqual(crcDone.expectedIncome, 1_100_000)
+        XCTAssertEqual(crcDone.expectedExpense, 800_000)
+        XCTAssertEqual(crcDone.estimatedClose, 190_000)
+        XCTAssertEqual(crcDone.level, .ok)
         XCTAssertEqual(PlanTools.yearlySetAside([yearly(1, amount: 70_166_400)]), ["CRC": 5_847_200])
     }
 
@@ -82,6 +96,10 @@ final class PlanToolsTests: XCTestCase {
         XCTAssertFalse(copy[0].isDone)
         XCTAssertEqual(copy[0].categoryIds, ["x"])
         XCTAssertEqual(PlanTools.copy([line("a", "expense", 1, month: "2026-12")], to: "2027-01", now: 7) { "z" }.first?.month, "2027-01")
+        let adjusted = PlanTools.copy([line("a", "expense", 100, month: "2026-11"), line("b", "expense", 100, month: "2026-11"),
+                                       line("i", "income", 100, month: "2026-11")],
+                                      to: "2026-12", now: 7, actual: ["a": 150, "b": 40, "i": 300]) { "z" }
+        XCTAssertEqual(adjusted.map(\.amount_minor), [150, 100, 100])
         XCTAssertEqual(PlanTools.shiftMonth("2026-01", -1), "2025-12")
         XCTAssertEqual(PlanTools.shiftMonth("2026-12", 25), "2029-01")
     }
@@ -107,7 +125,7 @@ final class PlanToolsTests: XCTestCase {
         ]
         let c = PlanTools.cardCycle(mc, txs, now: at("2026-12-10"), calendar: utc)
         XCTAssertEqual(c, PlanTools.CardCycle(lastClosing: "2026-12-03", nextClosing: "2027-01-03", due: "2026-12-18", days: 8, status: .upcoming,
-                                spent: ["CRC": 2000, "USD": 300], statement: ["CRC": 6_532_065, "USD": 281_006]))
+                                spent: ["CRC": 2000, "USD": 300], closed: ["CRC": 1000], statement: ["CRC": 6_532_065, "USD": 281_006]))
         XCTAssertEqual(PlanTools.cardCycle(mc, txs, now: at("2026-12-16"), calendar: utc)?.status, .soon)
         XCTAssertEqual(PlanTools.cardCycle(mc, txs, now: at("2026-12-18"), calendar: utc)?.status, .today)
         let after = PlanTools.cardCycle(mc, txs, now: at("2026-12-20"), calendar: utc)

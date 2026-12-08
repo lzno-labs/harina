@@ -111,11 +111,16 @@ public enum PlanTools {
         public var byCurrency: [CurrencyPlan]
         /// Each line's actual; nil for a line without categories (checked off by hand).
         public var actual: [String: Int64?]
+        /// Plan lines are the envelopes: each expense line with categories, warn at 80 %, over at 100 %.
+        public var lineStatus: [String: MoneyTools.BudgetState] = [:]
+        /// The month already ended, so it closes at what happened.
+        public var closed = false
     }
 
     /// A month's plan against what happened, per currency.
     public static func plan(_ lines: [PlanLineDTO], yearly: [YearlyExpenseDTO], _ txs: [TransactionDTO], month: String,
-                            calendar cal: Calendar = .current) -> PlanState {
+                            now: Date = Date(), calendar cal: Calendar = .current) -> PlanState {
+        let closed = month < MoneyTools.month(now, calendar: cal)
         let mine = lines.filter { ($0.deleted ?? 0) == 0 && $0.month == month }
         let inMonth = txs.filter { t in
             guard (t.deleted ?? 0) == 0, t.kind == "expense" || t.kind == "income", let d = ISODate.date(t.occurred_at) else { return false }
@@ -142,9 +147,10 @@ public enum PlanTools {
             let unplanned = txc.filter { $0.kind == "expense" && !($0.category_id.map(covered.contains) ?? false) }
                 .reduce(Int64(0)) { $0 + $1.amount_minor }
             // Same rule as public/insights.js planStatus.
-            let expectedIncome = max(income, actualIncome)
+            let expectedIncome = closed ? actualIncome : max(income, actualIncome)
             let expectedExpense = ls.filter { $0.kind == "expense" }.reduce(Int64(0)) { acc, l in
-                acc + max(l.amount_minor, (actual[l.id] ?? nil) ?? 0)
+                let reached = actual[l.id] ?? nil
+                return acc + (closed ? reached ?? l.amount_minor : max(l.amount_minor, reached ?? 0))
             }
             let estimated = expectedIncome - expectedExpense - unplanned - a
             let level: PlanLevel = ls.isEmpty ? .none : estimated < 0 ? .over : estimated < income - expense - a ? .watch : .ok
@@ -161,14 +167,24 @@ public enum PlanTools {
                                 expectedIncome: expectedIncome, expectedExpense: expectedExpense, estimatedClose: estimated, level: level,
                                 byPriority: byPriority)
         }
-        return PlanState(byCurrency: byCurrency, actual: actual)
+        var lineStatus: [String: MoneyTools.BudgetState] = [:]
+        for l in mine where l.kind == "expense" {
+            guard let spent = actual[l.id] ?? nil else { continue }
+            let ratio = l.amount_minor > 0 ? Double(spent) / Double(l.amount_minor) : spent > 0 ? 1 : 0
+            lineStatus[l.id] = MoneyTools.BudgetState(spent: spent, left: l.amount_minor - spent, ratio: ratio,
+                                                      level: ratio >= 1 ? .over : ratio >= 0.8 ? .warn : .ok)
+        }
+        return PlanState(byCurrency: byCurrency, actual: actual, lineStatus: lineStatus, closed: closed)
     }
 
-    /// New lines for `month` with those of the month before, unchecked.
-    public static func copy(_ lines: [PlanLineDTO], to month: String, now: Int64, newId: () -> String) -> [PlanLineDTO] {
+    /// New lines for `month` with those of the month before, unchecked. With `actual` (the plan of the
+    /// month before), an expense line that went over starts at what was really spent.
+    public static func copy(_ lines: [PlanLineDTO], to month: String, now: Int64, actual: [String: Int64?]? = nil,
+                            newId: () -> String) -> [PlanLineDTO] {
         let prev = shiftMonth(month, -1)
         return lines.filter { ($0.deleted ?? 0) == 0 && $0.month == prev }.map { l in
             var c = l
+            if let actual, l.kind == "expense" { c.amount_minor = max(l.amount_minor, (actual[l.id] ?? nil) ?? 0) }
             c.id = newId(); c.month = month; c.done = 0; c.updated_at = now; c.deleted = 0
             return c
         }
@@ -186,6 +202,8 @@ public enum PlanTools {
         public var status: DueStatus
         /// Spending since the last cut-off, per currency.
         public var spent: [String: Int64]
+        /// What the cycle that just closed spent, per currency.
+        public var closed: [String: Int64] = [:]
         /// The statement's balances when they are from on or after the last cut-off.
         public var statement: [String: Int64]?
     }
@@ -207,15 +225,19 @@ public enum PlanTools {
         let open = due >= today
         if !open { due = dueAfter(next) }
         let left = days(today, due, cal)
+        let lastParts = cal.dateComponents([.year, .month], from: last)
+        let prev = clampDay(lastParts.year ?? 0, (lastParts.month ?? 1) - 1, c, cal)
         var spent: [String: Int64] = [:]
+        var closed: [String: Int64] = [:]
         for t in txs where (t.deleted ?? 0) == 0 && t.kind == "expense" && t.account_id == account.id {
             guard let at = ISODate.date(t.occurred_at) else { continue }
             let day = cal.startOfDay(for: at)
             if day > last && day <= today { spent[t.currency, default: 0] += t.amount_minor }
+            else if day > prev && day <= last { closed[t.currency, default: 0] += t.amount_minor }
         }
         let statement = open && (account.balance_on.map { $0 >= ymd(last, cal) } ?? false) ? account.balanceMap : nil
         return CardCycle(lastClosing: ymd(last, cal), nextClosing: ymd(next, cal), due: ymd(due, cal), days: left,
-                         status: left == 0 ? .today : left <= 3 ? .soon : .upcoming, spent: spent, statement: statement)
+                         status: left == 0 ? .today : left <= 3 ? .soon : .upcoming, spent: spent, closed: closed, statement: statement)
     }
 
     // MARK: loans

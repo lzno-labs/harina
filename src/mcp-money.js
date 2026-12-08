@@ -92,7 +92,7 @@ function loanOut(p) {
 const lineOrder = (a, b) =>
   (a.kind === b.kind ? 0 : a.kind === "income" ? -1 : 1) || (a.priority ?? 4) - (b.priority ?? 4) || String(a.name).localeCompare(String(b.name), "es");
 
-function lineOut(l, cats, actual) {
+function lineOut(l, cats, actual, status) {
   return {
     id: l.id,
     kind: l.kind,
@@ -104,6 +104,9 @@ function lineOut(l, cats, actual) {
     categories: categoryNames(l.category_ids, cats),
     done: Boolean(l.done),
     actual: actual === null || actual === undefined ? null : money(actual, l.currency),
+    // docs/design/ux-journeys.md: an expense line with categories is an envelope (80 % and 100 %).
+    used_percent: status ? Math.round(status.ratio * 100) : null,
+    alert: status?.level ?? null,
     note: l.note ?? null,
     space_id: l.space_id,
   };
@@ -225,14 +228,15 @@ export const MONEY_READ_TOOLS = [
       const c = await context(db, cfg, who, ["plan_lines", "yearly_expenses"]);
       const month = args.month ?? c.month;
       const lines = inSpace(c.plan_lines, sp.space);
-      const st = planStatus(lines, inSpace(c.yearly_expenses, sp.space), inSpace(c.txs, sp.space), month);
+      const st = planStatus(lines, inSpace(c.yearly_expenses, sp.space), inSpace(c.txs, sp.space), month, c.now);
       const mine = lines.filter((l) => l.month === month).sort(lineOrder);
       const [y, m] = month.split("-").map(Number);
       const prev = m === 1 ? `${y - 1}-12` : `${y}-${String(m - 1).padStart(2, "0")}`;
       return result({
         month,
-        lines: mine.map((l) => lineOut(l, c.cats, st.actual[l.id])),
+        lines: mine.map((l) => lineOut(l, c.cats, st.actual[l.id], st.lineStatus[l.id])),
         totals: totalsOut(st),
+        month_closed: st.closed,
         has_plan: mine.length > 0,
         previous_month_has_plan: !mine.length && lines.some((l) => l.month === prev),
       });
@@ -264,9 +268,13 @@ export const MONEY_READ_TOOLS = [
       if (args.month !== undefined && !isMonth(args.month)) return toolError(t("mcp.errors.month"));
       const sp = readSpace(who, args.space);
       if (sp.error) return toolError(sp.error);
-      const c = await context(db, cfg, who, ["budgets"]);
+      const c = await context(db, cfg, who, ["budgets", "plan_lines"]);
       const month = args.month ?? c.month;
-      return result({ month, budgets: inSpace(c.budgets, sp.space).map((b) => budgetOut(b, c.txs, month, c.cats)) });
+      // Plan lines with categories work as envelopes too (docs/design/ux-journeys.md).
+      const lines = inSpace(c.plan_lines, sp.space);
+      const st = planStatus(lines, [], inSpace(c.txs, sp.space), month, c.now);
+      const planLines = lines.filter((l) => l.month === month && st.lineStatus[l.id]).map((l) => lineOut(l, c.cats, st.actual[l.id], st.lineStatus[l.id]));
+      return result({ month, budgets: inSpace(c.budgets, sp.space).map((b) => budgetOut(b, c.txs, month, c.cats)), plan_lines: planLines });
     },
   },
   {
@@ -650,22 +658,31 @@ export const MONEY_WRITE_TOOLS = [
         month: args.month,
         saved: out.done.map((d) => ({ index: d.index, action: action(d), id: d.row.id, kind: d.row.kind, name: d.row.name, amount: money(d.row.amount_minor, d.row.currency), currency: d.row.currency })),
         errors: out.errors,
-        totals: totalsOut(planStatus(after.plan_lines, after.yearly_expenses, after.txs, args.month)),
+        totals: totalsOut(planStatus(after.plan_lines, after.yearly_expenses, after.txs, args.month, after.now)),
       });
     },
   },
   {
     name: "copy_plan",
     scope: "harina.write",
-    inputSchema: { type: "object", properties: { month: str("plan_month", { pattern: "^\\d{4}-\\d{2}$" }), space: str("space") }, required: ["month"], additionalProperties: false },
+    inputSchema: {
+      type: "object",
+      properties: { month: str("plan_month", { pattern: "^\\d{4}-\\d{2}$" }), adjust_to_actual: bool("adjust_to_actual"), space: str("space") },
+      required: ["month"],
+      additionalProperties: false,
+    },
     async run({ db, cfg, who }, args) {
       if (!isMonth(args.month)) return toolError(t("mcp.errors.month"));
       const space = findSpace(who, args.space);
       if (!space) return toolError(spaceError(who));
-      const { plan_lines } = await loadData(db, who, ["plan_lines"]);
-      const mine = plan_lines.filter((l) => l.space_id === space);
+      const c = await context(db, cfg, who, ["plan_lines"]);
+      const mine = c.plan_lines.filter((l) => l.space_id === space);
       if (mine.some((l) => l.month === args.month)) return toolError(t("mcp.errors.planExists"));
-      const rows = copyPlan(mine, args.month, () => crypto.randomUUID()).map(({ created_by: _by, ...l }) => ({ ...l, space_id: space, deleted: false, updated_at: Date.now() }));
+      const [y, m] = args.month.split("-").map(Number);
+      const prev = m === 1 ? `${y - 1}-12` : `${y}-${String(m - 1).padStart(2, "0")}`;
+      // With adjust_to_actual, a line that went over last month starts at what was really spent.
+      const actual = args.adjust_to_actual ? planStatus(mine, [], inSpace(c.txs, space), prev, c.now).actual : null;
+      const rows = copyPlan(mine, args.month, () => crypto.randomUUID(), actual).map(({ created_by: _by, ...l }) => ({ ...l, space_id: space, deleted: false, updated_at: Date.now() }));
       if (!rows.length) return toolError(t("mcp.errors.noPlanToCopy"));
       const { saved, refused } = await save(db, who, "plan_lines", rows);
       const after = await context(db, cfg, who, ["plan_lines", "yearly_expenses"]);
@@ -673,7 +690,7 @@ export const MONEY_WRITE_TOOLS = [
         month: args.month,
         copied: saved.size,
         errors: [...refused.values()],
-        totals: totalsOut(planStatus(after.plan_lines, after.yearly_expenses, after.txs, args.month)),
+        totals: totalsOut(planStatus(after.plan_lines, after.yearly_expenses, after.txs, args.month, after.now)),
       });
     },
   },

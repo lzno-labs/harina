@@ -15,9 +15,9 @@
     "month": "Resumen",
     "movements": "Movimientos",
     "add": "Anotar",
-    "review": "Revisar",
     "settings": "Ajustes",
-    "logout": "Salir"
+    "logout": "Salir",
+    "plan": "Plan"
   },
   "setup": {
     "title": "Configura Harina",
@@ -89,7 +89,9 @@
         "watch": "Cerraste {amount} por encima del plan",
         "over": "Cerraste en rojo"
       }
-    }
+    },
+    "tabsMoved": "Cambiamos las pestañas: lo que hay que revisar ahora está en «Para hoy» y en Movimientos, y el plan tiene su propia pestaña con pagos, sobres, ahorros, deudas y gastos anuales.",
+    "gotIt": "Entendido"
   },
   "form": {
     "titleNew": "Anotar movimiento",
@@ -287,13 +289,13 @@
     "sync": "iPhone y sincronización",
     "security": "Seguridad",
     "account": "Tu cuenta",
-    "money": "Tu dinero",
     "devicesAndApps": "iPhones y asistentes",
     "dataRow": "Exportar y borrar datos",
     "autoValue": "Acierta {pct} %",
     "on": "Activada",
     "noName": "Ponle nombre a tu cuenta en Espacios",
-    "danger": "Con cuidado"
+    "danger": "Con cuidado",
+    "setup": "Configura"
   },
   "start": {
     "title": "Empieza aquí",
@@ -332,6 +334,11 @@
       "question": "¿Usas iPhone?",
       "yes": "Sí",
       "no": "No, Android o solo la web"
+    },
+    "accounts": {
+      "title": "Agrega tus cuentas y tarjetas",
+      "text": "Las tuyas, para que tus gastos caigan en tu espacio personal.",
+      "cta": "Cuentas"
     }
   },
   "fixed": {
@@ -420,7 +427,7 @@
       },
       "get_plan": {
         "title": "Plan del mes",
-        "description": "El plan de un mes: cada línea de ingreso o gasto con su monto, prioridad (1 indispensable a 4 opcional), de quién es, categorías, si ya se marcó como hecha y lo gastado de verdad en sus categorías. Trae el cierre por moneda: ingresos y gastos planeados, lo que se aparta para gastos anuales, cierre planeado, lo real y lo gastado fuera del plan. Sin month usa el mes actual; has_plan dice si el mes tiene plan y, si está vacío, previous_month_has_plan dice si el anterior tiene plan para copiar."
+        "description": "El plan de un mes: cada línea de ingreso o gasto con su monto, prioridad (1 indispensable a 4 opcional), de quién es, categorías, si ya se marcó como hecha y lo gastado de verdad en sus categorías. Trae el cierre por moneda: ingresos y gastos planeados, lo que se aparta para gastos anuales, cierre planeado, lo real, lo gastado fuera del plan y estimated_close, el único cierre que muestra la app (on_track: ok, watch, over o none). Cada línea de gasto con categorías funciona como sobre: used_percent y alert (ok, warn al 80 %, over al 100 %). month_closed dice si el mes ya terminó; entonces el cierre es lo que pasó. Sin month usa el mes actual; has_plan dice si el mes tiene plan y, si está vacío, previous_month_has_plan dice si el anterior tiene plan para copiar."
       },
       "list_yearly_expenses": {
         "title": "Gastos anuales",
@@ -428,7 +435,7 @@
       },
       "list_budgets": {
         "title": "Sobres",
-        "description": "Sobres de gasto del mes: límite, categorías, lo gastado, lo que queda, el porcentaje usado y su nivel (ok, cerca del límite o pasado). Sin month usa el mes actual."
+        "description": "Sobres de gasto del mes: límite, categorías, lo gastado, lo que queda, el porcentaje usado y su nivel (ok, cerca del límite o pasado). plan_lines trae las líneas del plan con categorías, que también funcionan como sobres, con used_percent y alert. Sin month usa el mes actual."
       },
       "list_pots": {
         "title": "Ahorros",
@@ -456,7 +463,7 @@
       },
       "copy_plan": {
         "title": "Copiar el plan del mes anterior",
-        "description": "Copia las líneas del plan del mes anterior a un mes que todavía no tiene plan, sin marcar como hechas. Confirma con la persona antes de copiar."
+        "description": "Copia las líneas del plan del mes anterior a un mes que todavía no tiene plan, sin marcar como hechas. Con adjust_to_actual, una línea de gasto que se pasó empieza en lo que de verdad se gastó. Confirma con la persona antes de copiar."
       },
       "save_yearly_expenses": {
         "title": "Guardar gastos anuales",
@@ -464,7 +471,7 @@
       },
       "save_budget": {
         "title": "Guardar sobre",
-        "description": "Crea, cambia o quita un sobre de gasto mensual: nombre, límite, moneda y categorías que cuenta. Se busca por su id o su nombre. Confirma con la persona antes de guardar."
+        "description": "Crea, cambia o quita un sobre de gasto mensual: nombre, límite, moneda y categorías que cuenta. Para un tope nuevo es mejor una línea del plan con categorías (save_plan_lines): avisa igual al 80 % y al 100 % y se copia con el plan. Se busca por su id o su nombre. Confirma con la persona antes de guardar."
       },
       "save_pot": {
         "title": "Guardar ahorro",
@@ -524,6 +531,7 @@
       "sim_lump": "Abono único hoy, por ejemplo 1000000",
       "categories": "Categorías que cuenta, por id o nombre (ver list_categories); una lista vacía las quita",
       "plan_month": "Mes del plan, AAAA-MM",
+      "adjust_to_actual": "true para que cada línea de gasto que se pasó el mes anterior empiece en lo que de verdad se gastó",
       "plan_lines": "Líneas del plan, hasta 100",
       "plan_line": "Id de una línea que ya existe, para cambiarle el nombre o la moneda; sin él se busca por tipo, moneda y nombre",
       "plan_name": "Nombre de la línea, por ejemplo Salario, Hipoteca o Súper",
@@ -705,16 +713,18 @@
     "name": "Nombre, por ejemplo «Mesada»",
     "amount": "Tope del mes",
     "categories": "Categorías que cuentan",
-    "create": "Crear sobre",
+    "create": "Nuevo sobre",
     "confirmDelete": "¿Borrar el sobre «{name}»? Tus movimientos no cambian.",
-    "hint": "Un sobre suma lo que gastas en el mes en sus categorías. Te avisamos al 80 % y al pasarte. Es del espacio que estás viendo.",
+    "hint": "Un sobre es una línea de gasto de tu plan con categorías: suma lo que gastas en ellas en el mes y te avisa al 80 % y al pasarte. Se copia con el plan al mes siguiente. Es del espacio que estás viendo.",
     "nameLabel": "Nombre",
     "edit": "Editar sobre",
     "needName": "Ponle un nombre al sobre.",
     "needAmount": "Escribe el tope del mes, por ejemplo 150000.",
     "needCategories": "Elige al menos una categoría.",
     "tooManyCategories": "Un sobre puede tener hasta 20 categorías.",
-    "attention": "Sobres por llegar al tope"
+    "attention": "Sobres por llegar al tope",
+    "inPlan": "En tu plan de {month}",
+    "older": "Sobres de antes"
   },
   "pots": {
     "title": "Ahorros",
@@ -788,7 +798,12 @@
   "cards": {
     "pay": "Pagar {name}",
     "statement": "estado: {amount}",
-    "spent": "llevas {amount}"
+    "spent": "llevas {amount}",
+    "cut": "Cortó {name}",
+    "cutPay": "Paga {amount} antes del {date}",
+    "cutNothing": "Sin compras en este corte",
+    "reconcile": "Cuadrar el estado de cuenta",
+    "reconcileHow": "Descarga el estado del banco y pásaselo a tu asistente conectado diciéndole «cuadra mi estado de cuenta». Te dice qué coincide y qué falta, y lo anota con tu visto bueno."
   },
   "loans": {
     "title": "Deudas",
@@ -799,7 +814,10 @@
     "interest": "Intereses que faltan: {amount}",
     "saves": "El abono te ahorra {months} meses y {amount} de intereses.",
     "estimate": "Es un cálculo aproximado con tu tasa y tu cuota; el banco tiene la cifra exacta.",
-    "badRate": "La tasa va de 0 a 100, por ejemplo 8,14."
+    "badRate": "La tasa va de 0 a 100, por ejemplo 8,14.",
+    "empty": "No tienes préstamos.",
+    "add": "Agregar préstamo",
+    "hint": "Un préstamo es una cuenta de tipo préstamo: con su saldo, tasa y cuota ves cuándo terminas y cuánto ahorras con un abono."
   },
   "plan": {
     "title": "Plan del mes",
@@ -835,7 +853,10 @@
     "confirmDelete": "¿Borrar «{name}» del plan?",
     "closedIn": "Cerraste el mes en {currency}",
     "plannedDetail": "Planeado {close}: ingresos {income} menos gastos {expense} menos apartado {aside}",
-    "soFarDetail": "Hasta hoy: entró {income}, gastaste {spent}, sin plan {unplanned}"
+    "soFarDetail": "Hasta hoy: entró {income}, gastaste {spent}, sin plan {unplanned}",
+    "more": "Más del plan",
+    "shareName": "Aporte a {name}",
+    "addShare": "Aporte a {name}"
   },
   "yearly": {
     "title": "Gastos anuales",
@@ -871,5 +892,29 @@
     "emptyTitle": "Nada por pagar todavía",
     "empty": "Agrega un recordatorio para lo que Harina no ve, como la luz o el agua. Las tarjetas con su corte, los gastos anuales y los cobros fijos aparecen aquí solos.",
     "hint": "Las tarjetas salen con su corte y su fecha de pago. Los fijos se cobran solos: aquí solo los ves venir."
+  },
+  "close": {
+    "title": "Así cerró {month}",
+    "hide": "Listo",
+    "level": {
+      "ok": "Cerraste dentro del plan",
+      "watch": "Cerraste por encima del plan",
+      "over": "Cerraste en rojo"
+    },
+    "planned": "Planeabas cerrar en {amount}",
+    "over": "Se pasaron",
+    "copy": "Copiar el plan a {month}",
+    "copyHint": "Lo que se pasó empieza en lo que de verdad gastaste; lo demás, igual.",
+    "copied": "Plan copiado",
+    "save": "Pasar el sobrante a un ahorro"
+  },
+  "home": {
+    "level": {
+      "ok": "Vas bien: cierras en {amount}",
+      "watch": "Ojo: cierras en {amount}",
+      "over": "En rojo: cierras en {amount}"
+    },
+    "due": "{count} por pagar esta semana",
+    "nothing": "Nada pendiente"
   }
 }

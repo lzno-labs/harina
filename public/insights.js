@@ -362,7 +362,10 @@ export function yearlySetAside(items) {
  * A month's plan against what happened, per currency, and each line's actual (null for a line
  * without categories, which the person checks off by hand).
  */
-export function planStatus(lines, yearly, txs, month) {
+export function planStatus(lines, yearly, txs, month, now = new Date()) {
+  // A month that already ended closes at what happened: income that did not come will not come,
+  // and a line with categories ends at what it reached.
+  const closed = month < localMonth(now);
   const mine = lines.filter((l) => !l.deleted && l.month === month);
   const inMonth = txs.filter((t) => !t.deleted && (t.kind === "expense" || t.kind === "income") && localMonth(t.occurred_at) === month);
   const setAside = yearlySetAside(yearly);
@@ -389,8 +392,9 @@ export function planStatus(lines, yearly, txs, month) {
     // already reached when that is more; a line without categories ends at its plan. Income is the
     // planned one, or what came in when that is more. The summary, the plan page and the MCP all
     // show this one number.
-    const expectedIncome = Math.max(plannedIncome, actualIncome);
-    const expectedExpense = sum(ls.filter((l) => l.kind === "expense").map((l) => ({ amount_minor: Math.max(l.amount_minor, actual[l.id] ?? 0) })));
+    const expectedIncome = closed ? actualIncome : Math.max(plannedIncome, actualIncome);
+    const lineEnd = (l) => (closed ? actual[l.id] ?? l.amount_minor : Math.max(l.amount_minor, actual[l.id] ?? 0));
+    const expectedExpense = sum(ls.filter((l) => l.kind === "expense").map((l) => ({ amount_minor: lineEnd(l) })));
     const estimatedClose = expectedIncome - expectedExpense - unplanned - aside;
     const hasPlan = ls.length > 0;
     const level = !hasPlan ? "none" : estimatedClose < 0 ? "over" : estimatedClose < plannedIncome - plannedExpense - aside ? "watch" : "ok";
@@ -419,15 +423,30 @@ export function planStatus(lines, yearly, txs, month) {
       byPriority,
     };
   });
-  return { byCurrency, actual };
+  // Plan lines are the envelopes (docs/design/ux-journeys.md): an expense line with categories
+  // warns at 80 % and is over at 100 %, like an envelope.
+  const lineStatus = {};
+  for (const l of mine) {
+    if (l.kind !== "expense" || actual[l.id] === null || actual[l.id] === undefined) continue;
+    const spent = actual[l.id];
+    const ratio = l.amount_minor > 0 ? spent / l.amount_minor : spent > 0 ? 1 : 0;
+    lineStatus[l.id] = { spent, left: l.amount_minor - spent, ratio, level: ratio >= 1 ? "over" : ratio >= 0.8 ? "warn" : "ok" };
+  }
+  return { byCurrency, actual, lineStatus, closed };
 }
 
-/** New rows for `month` with the lines of the month before, unchecked. */
-export function copyPlan(lines, month, newId) {
+/**
+ * New rows for `month` with the lines of the month before, unchecked. With `actual` (planStatus of
+ * the month before), an expense line that went over starts at what was really spent.
+ */
+export function copyPlan(lines, month, newId, actual = null) {
   const prev = shiftYm(month, -1);
   return lines
     .filter((l) => !l.deleted && l.month === prev)
-    .map(({ seq: _s, updated_at: _u, ...l }) => ({ ...l, id: newId(), month, done: false, category_ids: idList(l.category_ids) }));
+    .map(({ seq: _s, updated_at: _u, ...l }) => {
+      const amount = actual && l.kind === "expense" ? Math.max(l.amount_minor, actual[l.id] ?? 0) : l.amount_minor;
+      return { ...l, amount_minor: amount, id: newId(), month, done: false, category_ids: idList(l.category_ids) };
+    });
 }
 
 /**
@@ -463,7 +482,8 @@ export function yearlyStatus(item, now = new Date()) {
 /**
  * A card's cycle: last and next cut-off, the due date of the open statement (the due day after the
  * last cut-off, or after the next one once that passed), spending since the last cut-off per
- * currency, and the statement's balances when they are from on or after the last cut-off.
+ * currency, what the cycle that just closed spent (`closed`), and the statement's balances when
+ * they are from on or after the last cut-off.
  */
 export function cardCycle(account, txs, now = new Date()) {
   const c = account.closing_day;
@@ -478,11 +498,14 @@ export function cardCycle(account, txs, now = new Date()) {
   const open = due >= today;
   if (!open) due = dueAfter(next);
   const days = daysBetween(today, due);
+  const prev = clampDay(last.getFullYear(), last.getMonth() - 1, c);
   const spent = {};
+  const closed = {};
   for (const t of txs) {
     if (t.deleted || t.kind !== "expense" || t.account_id !== account.id) continue;
     const day = startOfDay(new Date(t.occurred_at));
     if (day > last && day <= today) spent[t.currency] = (spent[t.currency] ?? 0) + t.amount_minor;
+    else if (day > prev && day <= last) closed[t.currency] = (closed[t.currency] ?? 0) + t.amount_minor;
   }
   const statement = open && account.balance_on && account.balance_on >= ymd(last) ? parseBalances(account.balances) : null;
   return {
@@ -492,6 +515,7 @@ export function cardCycle(account, txs, now = new Date()) {
     days,
     status: days === 0 ? "today" : days <= 3 ? "soon" : "upcoming",
     spent,
+    closed,
     statement,
   };
 }

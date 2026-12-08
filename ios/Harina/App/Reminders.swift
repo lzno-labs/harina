@@ -91,16 +91,30 @@ enum Reminders {
     /// After a payment is saved: how much is left in its envelope, if it has one. Alerts at 80 % and 100 %.
     static func envelopeLine(for dto: TransactionDTO, space: String, notify: Bool) async -> String? {
         guard dto.kind == "expense", let cat = dto.category_id else { return nil }
-        let budgets = (try? context.fetch(FetchDescriptor<BudgetItem>(predicate: #Predicate { $0.deleted == false && $0.space == space }))) ?? []
-        guard let b = budgets.first(where: { $0.currency == dto.currency && $0.categoryIds.contains(cat) }) else { return nil }
+        let month = MoneyTools.month(Date())
         let movements = (try? context.fetch(FetchDescriptor<Movement>(predicate: #Predicate { $0.deleted == false && $0.space == space }))) ?? []
-        let st = MoneyTools.budget(b.dto, movements.map(\.dto), month: MoneyTools.month(Date()))
+        // docs/design/ux-journeys.md: a plan line with categories is the envelope; an envelope made
+        // before that counts when no line of the month covers the category.
+        let lines = (try? context.fetch(FetchDescriptor<PlanLineItem>(predicate: #Predicate { $0.deleted == false && $0.space == space && $0.month == month }))) ?? []
+        let name: String
+        let currency = dto.currency
+        let st: MoneyTools.BudgetState
+        if let l = lines.first(where: { $0.kind == "expense" && $0.currency == dto.currency && $0.categoryIds.contains(cat) }),
+           let s = PlanTools.plan([l.dto], yearly: [], movements.map(\.dto), month: month).lineStatus[l.id] {
+            name = l.name
+            st = s
+        } else {
+            let budgets = (try? context.fetch(FetchDescriptor<BudgetItem>(predicate: #Predicate { $0.deleted == false && $0.space == space }))) ?? []
+            guard let b = budgets.first(where: { $0.currency == dto.currency && $0.categoryIds.contains(cat) }) else { return nil }
+            name = b.name
+            st = MoneyTools.budget(b.dto, movements.map(\.dto), month: month)
+        }
         let line = st.left >= 0
-            ? String(localized: "alerts.envelopeLeft \(Formatting.money(st.left, b.currency)) \(b.name)")
-            : String(localized: "alerts.envelopeOver \(b.name) \(Formatting.money(-st.left, b.currency))")
+            ? String(localized: "alerts.envelopeLeft \(Formatting.money(st.left, currency)) \(name)")
+            : String(localized: "alerts.envelopeOver \(name) \(Formatting.money(-st.left, currency))")
         if notify, budgetAlerts, st.level != .ok, await PaymentNotifier.authorized() {
             let content = UNMutableNotificationContent()
-            content.title = st.level == .over ? String(localized: "alerts.envelopeOverTitle \(b.name)") : String(localized: "alerts.envelopeWarnTitle \(b.name)")
+            content.title = st.level == .over ? String(localized: "alerts.envelopeOverTitle \(name)") : String(localized: "alerts.envelopeWarnTitle \(name)")
             content.body = line
             content.sound = .default
             try? await UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: prefix + "env." + dto.id, content: content, trigger: nil))

@@ -82,7 +82,7 @@ struct DebtsCard: View {
                 HStack {
                     Text("loans.title").font(.headline)
                     Spacer()
-                    NavigationLink("month.seeAll") { CardsView() }.font(.subheadline.weight(.semibold))
+                    NavigationLink("month.seeAll") { DebtsView() }.font(.subheadline.weight(.semibold))
                 }
                 ForEach(loans) { a in
                     VStack(alignment: .leading, spacing: 4) {
@@ -101,6 +101,42 @@ struct DebtsCard: View {
             .card()
             .sheet(item: $editing) { a in NavigationStack { AccountForm(account: a) }.environmentObject(SyncService.shared) }
         }
+    }
+}
+
+/// Loans with their balance and when they end (the Plan tab's «Deudas»).
+struct DebtsView: View {
+    @Query(filter: #Predicate<AccountItem> { $0.deleted == false }, sort: \AccountItem.name) private var accounts: [AccountItem]
+    @AppStorage("space") private var space = ""
+    @State private var editing: AccountItem?
+    @State private var adding = false
+
+    var body: some View {
+        let loans = accounts.inSpace(Spaces.valid(space)).filter { $0.kind == "loan" }
+        List {
+            Section {
+                if loans.isEmpty { Text("loans.empty").foregroundStyle(.secondary) }
+                ForEach(loans) { a in
+                    VStack(alignment: .leading, spacing: 6) {
+                        HStack {
+                            Text(verbatim: a.name).font(.body.weight(.semibold))
+                            Spacer()
+                            if let cur = a.currency, let b = a.balances[cur] {
+                                Text(verbatim: Formatting.money(b, cur)).font(.body.weight(.bold)).monospacedDigit()
+                            }
+                        }
+                        LoanSummary(projection: PlanTools.loan(a.dto))
+                    }
+                    .tapToEdit { editing = a }
+                }
+                Button { adding = true } label: { Label("loans.add", systemImage: "plus") }
+            } footer: {
+                Text("loans.hint")
+            }
+        }
+        .navigationTitle("loans.title")
+        .sheet(item: $editing) { a in NavigationStack { AccountForm(account: a) }.environmentObject(SyncService.shared) }
+        .sheet(isPresented: $adding) { NavigationStack { AccountForm() }.environmentObject(SyncService.shared) }
     }
 }
 
@@ -163,6 +199,7 @@ struct PlanView: View {
     @AppStorage("space") private var space = ""
     @State private var editing: PlanLineItem?
     @State private var adding: String?
+    @State private var share: SpaceInfo?
 
     private var current: String { Spaces.valid(space) }
 
@@ -174,6 +211,21 @@ struct PlanView: View {
         let prev = PlanTools.shiftMonth(month, -1)
         let canCopy = mine.isEmpty && lines.contains { $0.month == prev }
         List {
+            // The Plan tab's other pages (docs/design/ux-journeys.md, phase 2).
+            Section {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 8) {
+                        planLink("payments.title", "bell.fill") { PaymentsView() }
+                        planLink("budgets.title", "tray.full.fill") { BudgetsView() }
+                        planLink("pots.title", "banknote.fill") { PotsView() }
+                        planLink("loans.title", "house.fill") { DebtsView() }
+                        planLink("yearly.title", "calendar") { YearlyView() }
+                    }
+                    .padding(.vertical, 2)
+                }
+                .listRowInsets(EdgeInsets(top: 4, leading: 16, bottom: 4, trailing: 16))
+                .listRowBackground(Color.clear)
+            }
             Section {
                 HStack {
                     Button { month = PlanTools.shiftMonth(month, -1) } label: { Image(systemName: "chevron.left") }
@@ -230,6 +282,12 @@ struct PlanView: View {
             Section {
                 Button { adding = "expense" } label: { Label("plan.addExpense", systemImage: "plus") }
                 Button { adding = "income" } label: { Label("plan.addIncome", systemImage: "plus") }
+                // Phase 3: each person's plan includes their share of a shared space.
+                if current.isEmpty {
+                    ForEach(Spaces.shared, id: \.id) { sp in
+                        Button { share = sp } label: { Label("plan.addShare \(sp.name ?? "")", systemImage: "person.2.fill") }
+                    }
+                }
             } footer: {
                 Text("plan.hint")
             }
@@ -239,6 +297,20 @@ struct PlanView: View {
         .sheet(isPresented: Binding(get: { adding != nil }, set: { if !$0 { adding = nil } })) {
             NavigationStack { PlanLineForm(line: nil, month: month, kind: adding ?? "expense") }
         }
+        .sheet(item: $share) { sp in
+            NavigationStack { PlanLineForm(line: nil, month: month, kind: "expense", name: String(localized: "plan.shareName \(sp.name ?? "")")) }
+        }
+    }
+
+    private func planLink<Destination: View>(_ title: LocalizedStringKey, _ symbol: String,
+                                             @ViewBuilder destination: @escaping () -> Destination) -> some View {
+        NavigationLink(destination: destination) {
+            Label(title, systemImage: symbol)
+                .font(.subheadline.weight(.semibold))
+                .padding(.horizontal, 14).padding(.vertical, 9)
+                .background(Capsule().fill(Color(.secondarySystemGroupedBackground)))
+        }
+        .buttonStyle(.plain)
     }
 
     @ViewBuilder
@@ -278,7 +350,9 @@ struct PlanView: View {
     }
 
     private func copy(_ lines: [PlanLineItem], from prev: String) {
-        for dto in PlanTools.copy(lines.map(\.dto), to: month, now: SyncRules.now(), newId: { UUID().uuidString }) {
+        // A line that went over starts at what was really spent (docs/design/ux-journeys.md, phase 3).
+        let before = PlanTools.plan(lines.filter { $0.month == prev }.map(\.dto), yearly: [], allMovements.inSpace(current).map(\.dto), month: prev)
+        for dto in PlanTools.copy(lines.map(\.dto), to: month, now: SyncRules.now(), actual: before.actual, newId: { UUID().uuidString }) {
             context.insert(PlanLineItem(dto, dirty: true))
         }
         saveAndSync(context)
@@ -322,14 +396,14 @@ struct PlanLineForm: View {
     @State private var owner: String
     @State private var picked: Set<String>
 
-    init(line: PlanLineItem?, month: String, kind: String) {
+    init(line: PlanLineItem?, month: String, kind: String, name: String = "", priority: Int = 1) {
         self.line = line
         self.month = month
         _kind = State(initialValue: line?.kind ?? kind)
-        _name = State(initialValue: line?.name ?? "")
+        _name = State(initialValue: line?.name ?? name)
         _amount = State(initialValue: line.map { Formatting.editable($0.amountMinor, $0.currency) } ?? "")
         _currency = State(initialValue: line?.currency ?? AppSettings.defaultCurrency)
-        _priority = State(initialValue: line?.priority ?? 1)
+        _priority = State(initialValue: line?.priority ?? priority)
         _owner = State(initialValue: line?.owner ?? "")
         _picked = State(initialValue: Set(line?.categoryIds ?? []))
     }

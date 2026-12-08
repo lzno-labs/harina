@@ -14,10 +14,6 @@ struct SettingsView: View {
     @AppStorage("space") private var space = ""
     @AppStorage("appLock") private var appLock = true
     @AppStorage("autoCategory") private var autoCategory = true
-    @Query(filter: #Predicate<BudgetItem> { $0.deleted == false }) private var budgets: [BudgetItem]
-    @Query(filter: #Predicate<PotItem> { $0.deleted == false }) private var pots: [PotItem]
-    @Query(filter: #Predicate<ReminderItem> { $0.deleted == false }) private var reminders: [ReminderItem]
-    @Query(filter: #Predicate<YearlyItem> { $0.deleted == false }) private var yearly: [YearlyItem]
 
     private var current: String { Spaces.valid(space) }
     private var categories: [CategoryItem] { allCategories.inSpace(current) }
@@ -45,7 +41,7 @@ struct SettingsView: View {
             if sync.isLinked, sync.me?.hasPasskey == false {
                 Section { PasskeyNudge() }
             }
-            Section("settings.money") {
+            Section("settings.setup") {
                 if sync.isLinked {
                     row("spaces.title", "person.2.fill", [Color(hex: 0x22C58B), Color(hex: 0x0EA5A4)],
                         value: sync.spaces.map { Spaces.name(Spaces.local($0.id)) }.joined(separator: ", ")) { SpacesView() }
@@ -60,17 +56,6 @@ struct SettingsView: View {
                     value: "\(allAccounts.count)") { CardsView() }
                 row("auto.title", "sparkles", [Color(hex: 0xFFB547), Color(hex: 0xFF7A45)], value: autoSummary) {
                     Form { AutoCategorySection() }.navigationTitle("auto.title")
-                }
-                row("budgets.title", "tray.full.fill", [Color(hex: 0xA77BFF), Color(hex: 0xD061FF)],
-                    value: "\(budgets.inSpace(current).count)") { BudgetsView() }
-                row("pots.title", "banknote.fill", [Color(hex: 0x22D3EE), Color(hex: 0x0891B2)],
-                    value: "\(pots.inSpace(current).count)") { PotsView() }
-                row("reminders.title", "bell.fill", [Color(hex: 0xFFB547), Color(hex: 0xFF7A45)],
-                    value: "\(reminders.inSpace(current).count)") { RemindersView() }
-                row("yearly.title", "calendar", [Color(hex: 0x22C58B), Color(hex: 0x0EA5A4)],
-                    value: "\(yearly.inSpace(current).count)") { YearlyView() }
-                row("plan.title", "list.bullet", [Color(hex: 0xFF8A4C), Color(hex: 0xFF5F6D)], value: "") {
-                    PlanView(month: MoneyTools.month(Date()))
                 }
             }
             Section("settings.capture") {
