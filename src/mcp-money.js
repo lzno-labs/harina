@@ -222,6 +222,7 @@ export const MONEY_READ_TOOLS = [
         month,
         lines: mine.map((l) => lineOut(l, c.cats, st.actual[l.id])),
         totals: totalsOut(st),
+        has_plan: mine.length > 0,
         previous_month_has_plan: !mine.length && lines.some((l) => l.month === prev),
       });
     },
@@ -320,7 +321,11 @@ export const MONEY_READ_TOOLS = [
       const c = await context(db, cfg, who);
       const loans = c.accounts.filter((a) => a.kind === "loan");
       const loan = findAccount(loans, args.account);
-      if (!loan) return toolError(accountError(loans));
+      if (!loan) {
+        if (!loans.length) return toolError(t("mcp.errors.noLoans"));
+        const other = findAccount(c.accounts, args.account);
+        return toolError(`${other ? t("mcp.errors.notLoan") : t("mcp.errors.account")} ${loans.map((a) => a.name).join(", ")}`);
+      }
       const cur = loan.currency ?? cfg.defaultCurrency;
       const extra = has(args, "extra_payment") ? amountOf(args.extra_payment, cur, { zero: true }) : (loan.extra_minor ?? 0);
       const lump = has(args, "lump_sum") ? amountOf(args.lump_sum, cur, { zero: true }) : 0;
