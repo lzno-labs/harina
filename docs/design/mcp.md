@@ -36,10 +36,11 @@ Titles and descriptions come from `locales/es.json` (they are visible in the ass
 | `list_recurring` | read | Fixed charges: next date, status, price changes. |
 | `list_to_review` | read | Uncategorized payments with the decision model's suggestion. |
 | `list_categories` | read | Active categories with id, name and emoji. |
-| `list_accounts` | read | Accounts and cards, and the person's spaces (added in 1.3, [mcp-statements.md](mcp-statements.md)). |
+| `list_accounts` | read | Accounts and cards, and the person's spaces (added in 1.3, [mcp-statements.md](mcp-statements.md)). Since 1.4 also kind, owner, balances with their date, card days and loan rate and payment ([plan-accounts-debts.md](plan-accounts-debts.md)). |
 | `reconcile_statement` | read | Compares statement lines with the movements; changes nothing (1.3). |
 | `add_transaction` | write | Adds an expense or income (amount, currency, merchant, category by id or name, date, note; account and space since 1.3). |
 | `add_transactions` | write | Adds up to 100 movements at once, idempotent with the statement's `import_key` (1.3). |
+| `set_account_balance` | write | Sets an account's balance per currency from a statement, with its date (1.4). The only edit to an account; movements are not touched. |
 | `categorize_transaction` | write | Sets the category of a movement (records a correction if it was automatic). |
 
 Tools are listed according to the granted scopes; read tools are marked `readOnlyHint`.

@@ -102,7 +102,7 @@ The account where the pot's money is. It is only shown; the pot's balance is sti
 
 ## Assistant (MCP)
 
-After lzno-labs/harina#35 is merged, `list_accounts` returns the new fields. A new write tool, `set_account_balance` (account, balances and date), lets the assistant update a balance from a statement. Changing balances is the only edit it can make: amounts of movements still cannot be changed.
+`list_accounts` returns the new fields (MCP 1.4). A new write tool, `set_account_balance` (account, balances and date), lets the assistant update a balance from a statement. Changing balances is the only edit it can make: amounts of movements still cannot be changed.
 
 ## Alternatives considered
 

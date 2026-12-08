@@ -44,7 +44,7 @@ test("legacy clients: initialize, notifications, tools", async () => {
   assert.equal(list.result.resultType, undefined, "legacy results keep the legacy shape");
   assert.deepEqual(list.result.tools.map((t) => t.name), [
     "get_month_summary", "search_transactions", "list_recurring", "list_to_review", "list_categories",
-    "list_accounts", "reconcile_statement", "add_transaction", "add_transactions", "categorize_transaction",
+    "list_accounts", "reconcile_statement", "add_transaction", "add_transactions", "set_account_balance", "categorize_transaction",
   ]);
   assert.equal(list.result.tools[0].title, "Resumen del mes");
 });
@@ -181,4 +181,42 @@ test("a client that follows the 401 challenge gets the optional write switch on 
   const { described, tokens } = await connect(ctx, { scope, write: false });
   assert.deepEqual(described.scopes, ["harina.read", "harina.write"], "the page shows the switch");
   assert.equal(tokens.scope, "harina.read", "and writing stays off unless the person turns it on");
+});
+
+test("the assistant reads accounts with their balances and sets a balance from a statement", async () => {
+  const { rpc, call: http, login } = await ready();
+  const tool = async (name, args) => (await (await rpc("tools/call", { name, arguments: args })).json()).result;
+  const h = await login();
+  await http("/api/sync", {
+    method: "POST",
+    headers: h,
+    body: {
+      changes: {
+        accounts: [
+          { id: "visa", name: "BAC Visa", card: "BAC Visa", kind: "card", owner: "Gabo", balances: { CRC: 100 }, balance_on: "2026-11-01", closing_day: 30, due_day: 10, updated_at: 1 },
+          { id: "casa", name: "Hipoteca", kind: "loan", currency: "CRC", balances: { CRC: 3606000000 }, rate_bp: 814, payment_minor: 25000000, updated_at: 1 },
+        ],
+      },
+    },
+  });
+  const list = (await tool("list_accounts", {})).structuredContent.accounts;
+  const visa = list.find((a) => a.id === "visa");
+  assert.deepEqual([visa.kind, visa.owner, visa.balances, visa.closing_day, visa.due_day], ["card", "Gabo", { CRC: "1.00" }, 30, 10]);
+  const casa = list.find((a) => a.id === "casa");
+  assert.deepEqual([casa.rate_percent, casa.payment], [8.14, "250000.00"]);
+
+  const set = (await tool("set_account_balance", { account: "BAC Visa", balance_crc: "450662.71", balance_usd: "584.63", date: "2026-11-30" })).structuredContent;
+  assert.deepEqual(set.updated.balances, { CRC: "450662.71", USD: "584.63" });
+  assert.equal(set.updated.balance_on, "2026-11-30");
+  assert.equal(set.updated.closing_day, 30, "the other fields stay");
+  const usdOnly = (await tool("set_account_balance", { account: "visa", balance_usd: "0", date: "2026-12-01" })).structuredContent;
+  assert.deepEqual(usdOnly.updated.balances, { CRC: "450662.71" }, "a currency left out stays; 0 clears it");
+  assert.equal((await tool("set_account_balance", { account: "visa", date: "2026-12-01" })).isError, true);
+  assert.equal((await tool("set_account_balance", { account: "visa", balance_crc: "abc", date: "2026-12-01" })).isError, true);
+  assert.equal((await tool("set_account_balance", { account: "nope", balance_crc: "1", date: "2026-12-01" })).isError, true);
+  assert.equal((await tool("set_account_balance", { account: "visa", balance_crc: "1", date: "ayer" })).isError, true);
+  const pulled = await (await http("/api/sync?since=0", { headers: h })).json();
+  const row = pulled.records.accounts.find((a) => a.id === "visa");
+  assert.equal(row.owner, "Gabo");
+  assert.equal(row.due_day, 10);
 });
