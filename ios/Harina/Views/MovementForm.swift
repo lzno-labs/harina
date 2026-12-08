@@ -34,6 +34,8 @@ struct MovementForm: View {
     @State private var invalid = false
     @State private var moveFailed = false
     @State private var potId: String?
+    /// With a pot in several accounts, which of them the money comes from (docs/design/pot-accounts.md).
+    @State private var potAccountId: String?
     /// The category was set by the decision model, not by the person (shown with ✨, `category_auto` 1).
     @State private var autoPicked = false
     @Query(filter: #Predicate<PotItem> { $0.deleted == false }) private var allPots: [PotItem]
@@ -70,6 +72,15 @@ struct MovementForm: View {
                         Label("pots.payWith", systemImage: "banknote")
                     }
                     .pickerStyle(.menu)
+                    if let pot = pots.first(where: { $0.id == potId }), pot.accountItems(allAccounts).count > 1 {
+                        Picker(selection: Binding(get: { pot.potAccount(potAccountId, allAccounts) ?? pot.accountItems(allAccounts)[0].id },
+                                                  set: { potAccountId = $0 })) {
+                            ForEach(pot.accountItems(allAccounts), id: \.uid) { a in Text(verbatim: a.nameWithOwner).tag(a.id) }
+                        } label: {
+                            Label("pots.whichAccount", systemImage: "building.columns")
+                        }
+                        .pickerStyle(.menu)
+                    }
                 }
 
                 VStack(spacing: 10) {
@@ -264,7 +275,7 @@ struct MovementForm: View {
             if prefill?.amount_minor == nil { focus = .amount }
             return
         }
-        potId = m.potId
+        potId = m.potId; potAccountId = m.potAccountId
         kind = m.kind; currency = m.currency; categoryId = m.categoryId; accountId = m.accountId
         date = m.occurredAt; merchant = m.merchant ?? ""; note = m.note ?? ""
         amount = m.needsReview && m.amountMinor == 0 ? "" : Formatting.editable(m.amountMinor, m.currency)
@@ -294,6 +305,9 @@ struct MovementForm: View {
         }
         m.accountId = accountId
         if m.kind == "expense" || m.kind == "saving" || m.kind == "withdrawal" { m.potId = potId } else { m.potId = nil }
+        let pot = m.potId.flatMap { id in allPots.first { $0.id == id && $0.space == m.space } }
+        // The account chosen, or the first one the form showed; with one account, that one.
+        m.potAccountId = pot.flatMap { p in p.potAccount(potAccountId, allAccounts) ?? p.accountItems(allAccounts).first?.id }
         m.occurredAt = date
         m.merchant = merchant.isEmpty ? nil : String(merchant.prefix(200))
         m.note = note.isEmpty ? nil : String(note.prefix(1000))

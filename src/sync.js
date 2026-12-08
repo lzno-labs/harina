@@ -49,6 +49,8 @@ export const ENTITIES = {
     ["needs_review", "bool", {}],
     ["category_auto", "int", { min: 0, max: 2 }],
     ["occurred_at", "date", { required: true }],
+    // docs/design/pot-accounts.md: the pot's account the money went into or came out of.
+    ["pot_account_id", "id", { keep: true }],
   ],
   // docs/design/budgets-reminders-savings.md
   reminders: [
@@ -73,6 +75,8 @@ export const ENTITIES = {
     ["goal_minor", "int", { min: 1, max: 1e15 }],
     ["goal_date", "day", {}],
     ["account_id", "id", { keep: true }],
+    // docs/design/pot-accounts.md: every account where the pot's money is; account_id is the first.
+    ["account_ids", "idlist", { max: 10, keep: true }],
   ],
   // docs/design/plan-accounts-debts.md
   plan_lines: [

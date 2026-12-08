@@ -48,7 +48,7 @@ test("pot balance: savings minus withdrawals minus expenses paid from it", () =>
     tx({ id: "5", kind: "saving", pot_id: "other", amount_minor: 9999 }),
     tx({ id: "6", kind: "saving", pot_id: "p", amount_minor: 7777, deleted: 1 }),
   ];
-  assert.deepEqual(potBalance({ id: "p", goal_minor: 2000 }, txs), { balance: 1000, saved: 1500, goal: 2000, progress: 0.5 });
+  assert.deepEqual(potBalance({ id: "p", goal_minor: 2000 }, txs), { balance: 1000, saved: 1500, goal: 2000, progress: 0.5, byAccount: {}, unassigned: 1000 });
 });
 
 test("envelope: spending of the month in its categories and currency", () => {
@@ -73,4 +73,17 @@ test("reminder: next due date, short months, paid this month", () => {
   assert.equal(reminderStatus({ day_of_month: 5 }, new Date("2026-11-10T12:00:00")).status, "late");
   const paid = reminderStatus({ day_of_month: 5, paid_month: "2026-11" }, new Date("2026-11-10T12:00:00"));
   assert.deepEqual(paid, { due: "2026-12-05", days: 25, status: "paid" });
+});
+
+test("a pot in several accounts: each movement counts for its account (docs/design/pot-accounts.md)", () => {
+  const mv = (kind, amount_minor, pot_account_id) => ({ kind, amount_minor, pot_id: "p", pot_account_id });
+  const old = { id: "p", account_id: "a" };
+  assert.deepEqual(potBalance(old, [mv("saving", 500), mv("expense", 100)]).byAccount, { a: 400 }, "a pot with one account takes the movements without one");
+  const two = { id: "p", account_id: "a", account_ids: JSON.stringify(["a", "b"]) };
+  const txs = [mv("saving", 1000, "a"), mv("saving", 700, "b"), mv("withdrawal", 200, "b"), mv("expense", 300, null), mv("saving", 50, "gone")];
+  const b = potBalance(two, txs);
+  assert.deepEqual(b.byAccount, { a: 1000, b: 500 });
+  assert.equal(b.unassigned, -250, "without an account, or with one the pot no longer has");
+  assert.equal(b.balance, 1250);
+  assert.deepEqual(potBalance({ id: "p", account_ids: ["b"] }, txs).byAccount, { b: 200 }, "700 - 200 and the expense without an account");
 });

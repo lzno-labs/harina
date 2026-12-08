@@ -243,9 +243,9 @@ final class MoneyToolsTests: XCTestCase {
     }()
 
     func tx(_ id: String, _ kind: String = "expense", _ amount: Int64, cat: String? = nil, cur: String = "CRC",
-            at: String = "2026-11-10T12:00:00Z", pot: String? = nil, deleted: Int = 0) -> TransactionDTO {
+            at: String = "2026-11-10T12:00:00Z", pot: String? = nil, potAccount: String? = nil, deleted: Int = 0) -> TransactionDTO {
         TransactionDTO(id: id, kind: kind, amount_minor: amount, currency: cur, category_id: cat, source: "manual",
-                       occurred_at: at, updated_at: 1, deleted: deleted, pot_id: pot)
+                       occurred_at: at, updated_at: 1, deleted: deleted, pot_id: pot, pot_account_id: potAccount)
     }
 
     func testEnvelope() {
@@ -273,7 +273,26 @@ final class MoneyToolsTests: XCTestCase {
             tx("4", "expense", 300, pot: "p"), tx("5", "saving", 9999, pot: "other"), tx("6", "saving", 7777, pot: "p", deleted: 1),
         ]
         let s = MoneyTools.pot(PotDTO(id: "p", name: "E", currency: "CRC", goal_minor: 2000, updated_at: 1), txs)
-        XCTAssertEqual(s, MoneyTools.PotState(balance: 1000, saved: 1500, goal: 2000, progress: 0.5))
+        XCTAssertEqual(s, MoneyTools.PotState(balance: 1000, saved: 1500, goal: 2000, progress: 0.5, byAccount: [:], unassigned: 1000))
+    }
+
+    /// Same cases as tests/money-tools.test.js (docs/design/pot-accounts.md).
+    func testPotInSeveralAccounts() {
+        let old = PotDTO(id: "p", name: "V", currency: "USD", updated_at: 1, account_id: "a")
+        XCTAssertEqual(MoneyTools.pot(old, [tx("1", "saving", 500, pot: "p"), tx("2", "expense", 100, pot: "p")]).byAccount, ["a": 400])
+        let two = PotDTO(id: "p", name: "V", currency: "USD", updated_at: 1, account_id: "a", account_ids: "[\"a\",\"b\"]")
+        XCTAssertEqual(MoneyTools.potAccounts(two), ["a", "b"])
+        let txs = [
+            tx("1", "saving", 1000, pot: "p", potAccount: "a"), tx("2", "saving", 700, pot: "p", potAccount: "b"),
+            tx("3", "withdrawal", 200, pot: "p", potAccount: "b"), tx("4", "expense", 300, pot: "p"),
+            tx("5", "saving", 50, pot: "p", potAccount: "gone"),
+        ]
+        let s = MoneyTools.pot(two, txs)
+        XCTAssertEqual(s.byAccount, ["a": 1000, "b": 500])
+        XCTAssertEqual(s.unassigned, -250)
+        XCTAssertEqual(s.balance, 1250)
+        let onlyB = PotDTO(id: "p", name: "V", currency: "USD", updated_at: 1, account_ids: "[\"b\"]")
+        XCTAssertEqual(MoneyTools.pot(onlyB, txs).byAccount, ["b": 200])
     }
 
     func testReminder() {

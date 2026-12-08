@@ -2,6 +2,7 @@
 // moving and deleting movements, and the categories. They follow the app's rules
 // (public/app.js): an edit marks the movement reviewed, a move between spaces leaves a tombstone
 // in the old space, and deleting leaves a tombstone so every device sees it.
+import { potAccounts } from "../public/insights.js";
 import { formatMinor } from "./export.js";
 import {
   amountOf, categoryName, editable, findAccount, findCategory, findRow, findSpace, has, loadData, MAX_BATCH, newRow, parseWhen, result, save, saveOne,
@@ -41,6 +42,27 @@ export function checkPot(row, pot) {
   return {};
 }
 
+/**
+ * Which of a pot's accounts a movement's money went into or came from (docs/design/pot-accounts.md).
+ * `value` is what the person named (null clears it); without one, a movement whose pot changed
+ * goes to the pot's only account, or to none when it has several.
+ */
+export function setPotAccount(row, pot, value, accounts, potChanged = true) {
+  if (!row.pot_id) {
+    row.pot_account_id = null;
+    return {};
+  }
+  if (!pot) return {};
+  const mine = potAccounts(pot).map((id) => accounts.find((a) => a.id === id)).filter(Boolean);
+  if (value === null || value === "") row.pot_account_id = null;
+  else if (value !== undefined) {
+    const a = findAccount(mine, value);
+    if (!a) return { error: mine.length ? `${t("mcp.errors.potAccount")} ${listOf(mine, (x) => x.name)}` : t("mcp.errors.potNoAccounts") };
+    row.pot_account_id = a.id;
+  } else if (potChanged || !row.pot_account_id) row.pot_account_id = mine.length === 1 ? mine[0].id : null;
+  return {};
+}
+
 const txSchema = {
   type: "object",
   properties: {
@@ -52,6 +74,7 @@ const txSchema = {
     category: { type: ["string", "null"], description: t("mcp.params.category_or_null") },
     account: { type: ["string", "null"], description: t("mcp.params.account_or_null") },
     pot: { type: ["string", "null"], description: t("mcp.params.pot") },
+    pot_account: { type: ["string", "null"], description: t("mcp.params.movement_pot_account") },
     date: str("date_edit"),
     note: { type: ["string", "null"], description: t("mcp.params.note") },
     move_to_space: str("move_to_space"),
@@ -126,6 +149,9 @@ function editRows(item, c, who) {
   }
   const potCheck = checkPot(row, pot);
   if (potCheck.error) return potCheck;
+  const potRow = pot ?? (row.pot_id ? c.pots.find((p) => p.id === row.pot_id) : null);
+  const where = setPotAccount(row, potRow, has(item, "pot_account") ? item.pot_account : undefined, c.allAccounts, row.pot_id !== tx.pot_id);
+  if (where.error) return where;
   if (row.kind === "saving" || row.kind === "withdrawal") row.category_id = null;
 
   row.category_auto = autoAfter(tx, row.category_id);

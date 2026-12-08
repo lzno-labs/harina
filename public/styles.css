@@ -554,3 +554,4 @@ dialog.sheet::backdrop { background: rgba(5, 6, 12, 0.55); backdrop-filter: blur
 .plan-line.done b:first-child { text-decoration: line-through; color: var(--muted); }
 .plan-line .grow { display: grid; gap: 2px; min-width: 0; }
 .plan-stat small { display: block; margin-top: 4px; }
+.pot-parts { display: flex; flex-direction: column; gap: 2px; }

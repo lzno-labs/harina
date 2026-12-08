@@ -3,7 +3,7 @@ import { applyI18n, loadLocale, region, t } from "./i18n.js";
 import { formatMoney, minorToInput, parseAmount } from "./money.js";
 import { createPasskey, getPasskey, supported } from "./webauthn.js";
 import qrcode from "./vendor/qrcode-generator-2.0.4.js";
-import { budgetStatus, calibrate, cardCycle, copyPlan, decide, detectRecurring, liveStats, loanProjection, merchantKey, planStatus, potBalance, projectMonth, reminderStatus, trainCategoryModel, yearlySetAside, yearlyStatus } from "./insights.js";
+import { budgetStatus, calibrate, cardCycle, copyPlan, decide, detectRecurring, liveStats, loanProjection, merchantKey, planStatus, potAccounts, potBalance, projectMonth, reminderStatus, trainCategoryModel, yearlySetAside, yearlyStatus } from "./insights.js";
 
 const CURRENCIES = ["CRC", "USD"];
 const state = {
@@ -946,8 +946,38 @@ function potsCard() {
       return h("div", { class: "meter ok tappable", ...openOnClick(() => editPot(p, router)) },
         h("div", { class: "meter-head" }, h("b", { text: p.name }), h("span", { class: "num", text: money(b.balance, p.currency) })),
         b.goal ? h("div", { class: "bar" }, h("span", { pct: Math.round(b.progress * 100) })) : null,
-        b.goal ? h("small", { class: "num", text: t("pots.goal", { pct: Math.round(b.progress * 100), goal: money(b.goal, p.currency) }) }) : null);
+        b.goal ? h("small", { class: "num", text: t("pots.goal", { pct: Math.round(b.progress * 100), goal: money(b.goal, p.currency) }) }) : null,
+        potParts(p, b));
     }));
+}
+
+/** Where a pot's money is (docs/design/pot-accounts.md): its account, or each account's part. */
+function potParts(p, b) {
+  const accs = potAccounts(p).map((id) => state.accounts.get(id)).filter((a) => a && !a.deleted);
+  if (!accs.length) return null;
+  const label = (a) => (a.owner ? t("pots.partOwner", { name: a.name, owner: a.owner }) : a.name);
+  if (accs.length === 1 && !b.unassigned) return h("small", { class: "muted", text: t("pots.inAccount", { name: label(accs[0]) }) });
+  return h("div", { class: "pot-parts" },
+    accs.map((a) => h("small", { class: "muted num", text: `${label(a)}: ${money(b.byAccount[a.id] ?? 0, p.currency)}` })),
+    b.unassigned ? h("small", { class: "muted num", text: `${t("pots.unassigned")}: ${money(b.unassigned, p.currency)}` }) : null);
+}
+
+/** The accounts of a pot that the person can still pick, in the pot's order. */
+const livePotAccounts = (p) => potAccounts(p).map((id) => state.accounts.get(id)).filter((a) => a && !a.deleted);
+
+/** A select of a pot's accounts, or null when it has one or none (then there is nothing to ask). */
+function potAccountSelect(p, selected) {
+  const accs = livePotAccounts(p);
+  if (accs.length < 2) return null;
+  return h("select", { class: "input", "aria-label": t("pots.whichAccount") },
+    accs.map((a) => h("option", { value: a.id, selected: a.id === selected, text: a.owner ? t("pots.partOwner", { name: a.name, owner: a.owner }) : a.name })));
+}
+
+/** The pot account a movement goes to: the one chosen, or the pot's only account. */
+function potAccountFor(p, chosen) {
+  const accs = livePotAccounts(p);
+  if (chosen && accs.some((a) => a.id === chosen)) return chosen;
+  return accs.length === 1 ? accs[0].id : null;
 }
 
 function remindersCard() {
@@ -1100,7 +1130,19 @@ function viewForm(existing) {
   const pre = existing ? null : state.prefill;
   state.prefill = null;
   const tx = existing ?? { id: crypto.randomUUID(), kind: "expense", currency: state.currency || "CRC", source: "manual", occurred_at: new Date().toISOString(), ...(pre ?? {}) };
-  const st = { kind: tx.kind, currency: tx.currency, category: tx.category_id ?? null, account: tx.account_id ?? null, pot: tx.pot_id ?? null };
+  const st = { kind: tx.kind, currency: tx.currency, category: tx.category_id ?? null, account: tx.account_id ?? null, pot: tx.pot_id ?? null, potAccount: tx.pot_account_id ?? null };
+  // With a pot in several accounts, which of them the money comes from (docs/design/pot-accounts.md).
+  const potAccountField = h("label", { class: "field", hidden: true });
+  const syncPotAccount = () => {
+    const sel = st.pot && state.pots.get(st.pot) ? potAccountSelect(state.pots.get(st.pot), st.potAccount) : null;
+    if (sel) {
+      st.potAccount = sel.value;
+      sel.addEventListener("change", () => (st.potAccount = sel.value));
+    }
+    potAccountField.replaceChildren(...(sel ? [h("span", { text: t("pots.whichAccount") }), sel] : []));
+    potAccountField.hidden = !sel;
+  };
+  syncPotAccount();
 
   const amount = h("input", {
     class: "amount-input num",
@@ -1229,6 +1271,7 @@ function viewForm(existing) {
             category_auto: !existing && st.auto && st.category ? 1 : categoryAutoAfter(tx, st.category),
             account_id: st.account,
             pot_id: st.kind === "expense" || st.kind === "saving" || st.kind === "withdrawal" ? st.pot : null,
+            pot_account_id: (st.kind === "expense" || st.kind === "saving" || st.kind === "withdrawal") && st.pot && state.pots.get(st.pot) ? potAccountFor(state.pots.get(st.pot), st.potAccount) : null,
             merchant: merchant.value,
             note: note.value,
             needs_review: false,
@@ -1250,10 +1293,11 @@ function viewForm(existing) {
       accChips ? h("div", { class: "field" }, h("span", { text: t("form.account") }), accChips) : null,
       live(state.pots).length && (st.kind === "expense" || st.pot)
         ? h("label", { class: "field" }, h("span", { text: t("pots.payWith") }),
-            h("select", { class: "input", onchange: (e) => (st.pot = e.target.value || null) },
+            h("select", { class: "input", onchange: (e) => ((st.pot = e.target.value || null), syncPotAccount()) },
               h("option", { value: "", text: t("pots.notFromSavings") }),
               live(state.pots).map((p) => h("option", { value: p.id, selected: p.id === st.pot, text: p.name }))))
         : null,
+      potAccountField,
       h("div", { class: "two" }, h("label", { class: "field" }, h("span", { text: t("form.date") }), date), h("label", { class: "field" }, h("span", { text: t("form.note") }), note)),
       h("div", { class: "actions-row" },
         saveBtn,
@@ -1785,9 +1829,7 @@ function editPot(p, onchange) {
   const cur = curSelect(p?.currency ?? (state.currency || "CRC"), used);
   const goal = h("input", { class: "input", inputmode: "decimal", value: p?.goal_minor ? minorToInput(p.goal_minor, p.currency, region) : "", placeholder: t("pots.goalOptional"), "aria-label": t("pots.goalOptional") });
   const goalDate = h("input", { class: "input", type: "date", value: p?.goal_date ?? "", "aria-label": t("pots.goalDate") });
-  const account = h("select", { class: "input", "aria-label": t("pots.account") },
-    h("option", { value: "", text: t("pots.noAccount") }),
-    live(state.accounts).filter((a) => a.kind !== "loan").map((a) => h("option", { value: a.id, selected: a.id === p?.account_id, text: a.name })));
+  const accounts = accountChips(p ? potAccounts(p) : []);
   formSheet({
     title: t(p ? "pots.edit" : "pots.new"),
     fields: [
@@ -1795,13 +1837,13 @@ function editPot(p, onchange) {
       field(t("form.currency"), cur, used ? h("small", { class: "muted", text: t("pots.currencyLocked") }) : null),
       field(t("pots.goalOptional"), goal),
       field(t("pots.goalDate"), goalDate),
-      field(t("pots.account"), account, h("small", { class: "muted", text: t("pots.accountHint") })),
+      field(t("pots.accounts"), accounts.el, h("small", { class: "muted", text: t("pots.accountHint") })),
     ],
     onSave: async () => {
       if (!name.value.trim()) return missing("pots.needName", name);
       const goalMinor = goal.value.trim() ? parseAmount(goal.value, cur.value) : null;
       if (goal.value.trim() && !goalMinor) return missing("pots.badGoal", goal);
-      await save("pots", { ...(p ?? { id: crypto.randomUUID() }), name: name.value.trim(), currency: cur.value, goal_minor: goalMinor, goal_date: goalDate.value || null, account_id: account.value || null, deleted: false });
+      await save("pots", { ...(p ?? { id: crypto.randomUUID() }), name: name.value.trim(), currency: cur.value, goal_minor: goalMinor, goal_date: goalDate.value || null, account_id: accounts.get()[0] ?? null, account_ids: accounts.get(), deleted: false });
       onchange();
     },
     onDelete: p ? async () => (await save("pots", { ...p, deleted: true }), onchange()) : null,
@@ -1812,13 +1854,17 @@ function editPot(p, onchange) {
 /** Moves money into or out of a pot. */
 function movePot(p, kind, onchange) {
   const amount = h("input", { class: "input", inputmode: "decimal", placeholder: t("form.amountPlaceholder"), "aria-label": t("form.amount") });
+  const which = potAccountSelect(p, null);
   formSheet({
     title: t(kind === "saving" ? "pots.depositPrompt" : "pots.withdrawPrompt", { name: p.name }),
-    fields: [field(t("form.amount"), h("div", { class: "inline-form" }, amount, h("span", { class: "muted", text: p.currency })))],
+    fields: [
+      field(t("form.amount"), h("div", { class: "inline-form" }, amount, h("span", { class: "muted", text: p.currency }))),
+      which ? field(t("pots.whichAccount"), which) : null,
+    ].filter(Boolean),
     onSave: async () => {
       const minor = parseAmount(amount.value, p.currency);
       if (!minor) return missing("form.invalidAmount", amount);
-      await save("transactions", { id: crypto.randomUUID(), kind, amount_minor: minor, currency: p.currency, pot_id: p.id, merchant: p.name, source: "manual", occurred_at: new Date().toISOString(), space_id: p.space_id });
+      await save("transactions", { id: crypto.randomUUID(), kind, amount_minor: minor, currency: p.currency, pot_id: p.id, pot_account_id: potAccountFor(p, which?.value), merchant: p.name, source: "manual", occurred_at: new Date().toISOString(), space_id: p.space_id });
       onchange();
     },
   });
@@ -1893,7 +1939,7 @@ function potsPage(rerender) {
         return h("div", { class: "row meter ok" },
           h("div", { class: "grow" },
             h("div", { class: "meter-head" }, h("b", { text: p.name }), h("span", { class: "num", text: money(b.balance, p.currency) })),
-            p.account_id && state.accounts.get(p.account_id) && !state.accounts.get(p.account_id).deleted ? h("small", { class: "muted", text: t("pots.inAccount", { name: state.accounts.get(p.account_id).name }) }) : null,
+            potParts(p, b),
             b.goal ? h("div", { class: "bar" }, h("span", { pct: Math.round(b.progress * 100) })) : null,
             b.goal ? h("small", { class: "num", text: t("pots.goal", { pct: Math.round(b.progress * 100), goal: money(b.goal, p.currency) }) + (p.goal_date ? ` · ${day(p.goal_date)}` : "") }) : null,
             h("div", { class: "pot-actions" },
@@ -1940,6 +1986,20 @@ function categoryChips(selected) {
         e.currentTarget.setAttribute("aria-pressed", String(picked.has(c.id)));
       } }, tile(c, "tile xs"), categoryName(c))));
   return { el, get: () => cats.map((c) => c.id).filter((id) => picked.has(id)).slice(0, 20) };
+}
+
+/** Accounts to check, as chips; `get` keeps the order they were checked in (the first is the main one). */
+function accountChips(selected) {
+  const picked = [...selected];
+  const accs = live(state.accounts).filter((a) => a.kind !== "loan" || picked.includes(a.id)).sort(byName);
+  const el = h("div", { class: "chips wrap", role: "group", "aria-label": t("pots.accounts") },
+    accs.map((a) =>
+      h("button", { type: "button", class: "chip", "aria-pressed": String(picked.includes(a.id)), onclick: (e) => {
+        const i = picked.indexOf(a.id);
+        if (i >= 0) picked.splice(i, 1); else picked.push(a.id);
+        e.currentTarget.setAttribute("aria-pressed", String(picked.includes(a.id)));
+      } }, a.owner ? t("pots.partOwner", { name: a.name, owner: a.owner }) : a.name)));
+  return { el, get: () => picked.filter((id) => accs.some((a) => a.id === id)).slice(0, 10) };
 }
 
 /** New or existing account, card, cash or loan, with the fields of its kind. */

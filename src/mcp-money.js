@@ -2,7 +2,7 @@
 // expenses, envelopes, savings pots, reminders, what is due soon, and the accounts' setup. The
 // numbers come from the same functions the app uses (public/insights.js).
 import {
-  budgetStatus, cardCycle, copyPlan, loanProjection, merchantKey, planStatus, potBalance, reminderStatus, yearlySetAside, yearlyStatus,
+  budgetStatus, cardCycle, copyPlan, loanProjection, merchantKey, planStatus, potAccounts, potBalance, reminderStatus, yearlySetAside, yearlyStatus,
 } from "../public/insights.js";
 import {
   accountError, accountOut, amountOf, categoryError, categoryIds, categoryName, categoryNames, editable, findAccount, findCategory, findRow, findSpace, has, isDay,
@@ -177,6 +177,14 @@ function potOut(p, txs, accs, month) {
     needed_per_month: left && months !== null && months > 0 ? money(Math.ceil(left / months), p.currency) : null,
     account: accs.get(p.account_id)?.name ?? null,
     account_id: p.account_id ?? null,
+    // Where its money is (docs/design/pot-accounts.md): each account's part, and what has none.
+    accounts: potAccounts(p).map((id) => ({
+      account_id: id,
+      name: accs.get(id)?.name ?? null,
+      owner: accs.get(id)?.owner ?? null,
+      balance: signed(s.byAccount[id] ?? 0, p.currency),
+    })),
+    unassigned: s.unassigned ? signed(s.unassigned, p.currency) : null,
     space_id: p.space_id,
   };
 }
@@ -763,7 +771,9 @@ export const MONEY_WRITE_TOOLS = [
         goal: str("pot_goal"),
         goal_date: str("pot_goal_date"),
         account: str("pot_account"),
+        accounts: { type: ["array", "null"], maxItems: 10, items: { type: "string" }, description: t("mcp.params.pot_accounts") },
         balance: str("pot_balance"),
+        balance_account: str("pot_balance_account"),
         balance_date: str("pot_balance_date"),
         remove: bool("remove_pot"),
         space: str("space"),
@@ -805,13 +815,20 @@ export const MONEY_WRITE_TOOLS = [
         if (args.goal_date !== null && args.goal_date !== "" && !isDay(args.goal_date)) return toolError(t("mcp.errors.date"));
         row.goal_date = args.goal_date || null;
       }
-      if (has(args, "account")) {
-        if (args.account === null || args.account === "") row.account_id = null;
-        else {
-          const a = findAccount(c.accounts, args.account);
-          if (!a) return toolError(accountError(c.accounts));
-          row.account_id = a.id;
+      // A pot's accounts are accounts of its space; `account` sets one, `accounts` the whole list.
+      const spaceAccs = c.accounts.filter((a) => a.space_id === row.space_id);
+      const pick = (value) => findAccount(spaceAccs, value);
+      if (has(args, "accounts") || has(args, "account")) {
+        const values = has(args, "accounts") ? (args.accounts ?? []) : args.account === null || args.account === "" ? [] : [args.account];
+        if (!Array.isArray(values) || values.length > 10) return toolError(t("mcp.errors.invalid"));
+        const ids = [];
+        for (const v of values) {
+          const a = pick(v);
+          if (!a) return toolError(accountError(spaceAccs));
+          if (!ids.includes(a.id)) ids.push(a.id);
         }
+        row.account_ids = ids.length ? ids : null;
+        row.account_id = ids[0] ?? null;
       }
       let target = null;
       if (has(args, "balance")) {
@@ -823,13 +840,23 @@ export const MONEY_WRITE_TOOLS = [
         if (!isDay(args.balance_date)) return toolError(t("mcp.errors.date"));
         when = new Date(`${args.balance_date}T12:00:00Z`);
       }
+      // With several accounts, a balance is one account's part, so it needs to know which one.
+      let part = null;
+      if (has(args, "balance_account") && args.balance_account) {
+        const ids = potAccounts(row);
+        const a = findAccount(spaceAccs.filter((x) => ids.includes(x.id)), args.balance_account);
+        if (!a) return toolError(`${t("mcp.errors.potAccount")} ${spaceAccs.filter((x) => ids.includes(x.id)).map((x) => x.name).join(", ")}`);
+        part = a.id;
+      } else if (target !== null && potAccounts(row).length > 1) return toolError(t("mcp.errors.potBalanceAccount"));
       const r = await saveSingle(db, who, "pots", row);
       if (r.error) return r.error;
       // The app keeps a pot's balance as its deposits and withdrawals, so a new balance is one
       // movement for the difference, as if the person had deposited or withdrawn it.
       let adjustment = null;
       if (target !== null) {
-        const diff = target - potBalance(r.row, c.transactions).balance;
+        const now = potBalance(r.row, c.transactions);
+        const only = potAccounts(r.row).length === 1 ? potAccounts(r.row)[0] : null;
+        const diff = target - (part ? (now.byAccount[part] ?? 0) : now.balance);
         if (diff) {
           const tx = {
             ...newRow(r.row.space_id),
@@ -837,6 +864,7 @@ export const MONEY_WRITE_TOOLS = [
             amount_minor: Math.abs(diff),
             currency: r.row.currency,
             pot_id: r.row.id,
+            pot_account_id: part ?? only,
             merchant: r.row.name,
             note: t("mcp.potAdjustment"),
             source: "manual",
