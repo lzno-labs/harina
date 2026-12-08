@@ -34,74 +34,6 @@ struct Meter: View {
 // MARK: - Summary cards
 
 /// «Próximos pagos»: reminders due in the next 7 days (or late), with «Ya pagué».
-struct RemindersCard: View {
-    @Query(filter: #Predicate<ReminderItem> { $0.deleted == false }) private var all: [ReminderItem]
-    @Query(filter: #Predicate<AccountItem> { $0.deleted == false }) private var accounts: [AccountItem]
-    @Query(filter: #Predicate<YearlyItem> { $0.deleted == false }) private var yearly: [YearlyItem]
-    @Query(filter: #Predicate<Movement> { $0.deleted == false && $0.accountId != nil }) private var cardMovements: [Movement]
-    @AppStorage("space") private var space = ""
-    @State private var paying: ReminderItem?
-    @State private var editingAccount: AccountItem?
-    @State private var editingYearly: YearlyItem?
-
-    private func dueReminders(_ here: String) -> [(ReminderItem, MoneyTools.ReminderState)] {
-        let list: [(ReminderItem, MoneyTools.ReminderState)] = all.inSpace(here).map { ($0, MoneyTools.reminder($0.dto)) }
-        return list.filter { $0.1.status != .paid && $0.1.days <= 7 }.sorted { $0.1.days < $1.1.days }
-    }
-
-    /// Cards due within 7 days (docs/design/plan-accounts-debts.md).
-    private func dueCards(_ here: String) -> [(AccountItem, PlanTools.CardCycle)] {
-        let txs: [TransactionDTO] = cardMovements.map(\.dto)
-        var out: [(AccountItem, PlanTools.CardCycle)] = []
-        for a in accounts.inSpace(here) where a.kind == "card" {
-            if let c = PlanTools.cardCycle(a.dto, txs), c.days <= 7 { out.append((a, c)) }
-        }
-        return out.sorted { $0.1.days < $1.1.days }
-    }
-
-    /// Yearly expenses due this month, late, or within 30 days.
-    private func dueYearly(_ here: String) -> [(YearlyItem, PlanTools.YearlyState)] {
-        var out: [(YearlyItem, PlanTools.YearlyState)] = []
-        for y in yearly.inSpace(here) {
-            let st = PlanTools.yearly(y.dto)
-            let soon = st.status == .soon && st.days <= 30
-            if st.status == .this_month || st.status == .late || soon { out.append((y, st)) }
-        }
-        return out.sorted { $0.1.days < $1.1.days }
-    }
-
-    var body: some View {
-        let here = Spaces.valid(space)
-        let due = dueReminders(here)
-        let cards = dueCards(here)
-        let years = dueYearly(here)
-        if !due.isEmpty || !cards.isEmpty || !years.isEmpty {
-            VStack(alignment: .leading, spacing: 12) {
-                HStack {
-                    Text("reminders.upcoming").font(.headline)
-                    Spacer()
-                    NavigationLink("month.seeAll") { RemindersView() }.font(.subheadline.weight(.semibold))
-                }
-                ForEach(due, id: \.0.uid) { item in
-                    ReminderRow(reminder: item.0, state: item.1) { paying = item.0 }
-                }
-                ForEach(cards, id: \.0.id) { item in
-                    CardDueRow(account: item.0, cycle: item.1).tapToEdit { editingAccount = item.0 }
-                }
-                ForEach(years, id: \.0.uid) { item in
-                    YearlyRow(item: item.0, state: item.1).tapToEdit { editingYearly = item.0 }
-                }
-            }
-            .card()
-            .sheet(item: $paying) { r in
-                NavigationStack { MovementForm(movement: nil, prefill: r.dto) }.environmentObject(SyncService.shared)
-            }
-            .sheet(item: $editingAccount) { a in NavigationStack { AccountForm(account: a) }.environmentObject(SyncService.shared) }
-            .sheet(item: $editingYearly) { y in NavigationStack { YearlyForm(item: y) } }
-        }
-    }
-}
-
 struct ReminderRow: View {
     let reminder: ReminderItem
     let state: MoneyTools.ReminderState
@@ -151,18 +83,21 @@ struct BudgetsCard: View {
     @State private var editing: BudgetItem?
 
     var body: some View {
+        // In the summary only the envelopes at 80 % or more (docs/design/ux-journeys.md).
+        let txs = movements.map(\.dto)
         let list = all.inSpace(Spaces.valid(space)).filter { $0.currency == currency }
+            .map { ($0, MoneyTools.budget($0.dto, txs, month: MoneyTools.month(Date()))) }
+            .filter { $0.1.level != .ok }
         if !list.isEmpty {
-            let txs = movements.map(\.dto)
             VStack(alignment: .leading, spacing: 12) {
                 HStack {
-                    Text("budgets.title").font(.headline)
+                    Text("budgets.attention").font(.headline)
                     Spacer()
                     NavigationLink("month.seeAll") { BudgetsView() }.font(.subheadline.weight(.semibold))
                 }
-                ForEach(list, id: \.uid) { b in
-                    BudgetRow(budget: b, state: MoneyTools.budget(b.dto, txs, month: MoneyTools.month(Date())))
-                        .tapToEdit { editing = b }
+                ForEach(list, id: \.0.uid) { item in
+                    BudgetRow(budget: item.0, state: item.1)
+                        .tapToEdit { editing = item.0 }
                 }
             }
             .card()

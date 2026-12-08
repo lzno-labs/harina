@@ -58,7 +58,6 @@
     "toReview": "{count} por revisar",
     "spentIn": "Gastado en {month}",
     "income": "Ingresos",
-    "balance": "Balance",
     "vsLess": "{pct} menos que {month} a esta fecha",
     "vsMore": "{pct} más que {month} a esta fecha",
     "vsSame": "Igual que {month} a esta fecha",
@@ -75,7 +74,22 @@
     "emptyTitle": "Mes en blanco",
     "today": "Hoy",
     "yesterday": "Ayer",
-    "projection": "A este ritmo cierras el mes en {amount} (estimado)"
+    "projection": "A este ritmo gastas {amount} este mes",
+    "close": "Cierras el mes en",
+    "closed": "Cerraste el mes en",
+    "ofPlanned": "de {amount} planeados",
+    "status": {
+      "now": {
+        "ok": "Vas bien con el plan",
+        "watch": "Ojo: vas {amount} por encima del plan",
+        "over": "A este paso cierras en rojo"
+      },
+      "past": {
+        "ok": "Cerraste dentro del plan",
+        "watch": "Cerraste {amount} por encima del plan",
+        "over": "Cerraste en rojo"
+      }
+    }
   },
   "form": {
     "titleNew": "Anotar movimiento",
@@ -265,7 +279,8 @@
     "incomes": "Ingresos",
     "applePay": "Apple Pay",
     "empty": "No hay movimientos que coincidan.",
-    "count": "{count} movimientos"
+    "count": "{count} movimientos",
+    "review": "Por revisar"
   },
   "settings": {
     "title": "Ajustes",
@@ -302,6 +317,21 @@
       "title": "Anota tu primer movimiento",
       "text": "Un gasto o ingreso, en menos de 10 segundos.",
       "cta": "Anotar"
+    },
+    "assistant": {
+      "title": "Conecta tu asistente",
+      "text": "Anota gastos y cuadra el estado de la tarjeta hablando con tu asistente.",
+      "cta": "Conectar"
+    },
+    "plan": {
+      "title": "Haz tu plan del mes",
+      "text": "Lo que esperas ganar y gastar. Harina te dice si vas bien.",
+      "cta": "Plan"
+    },
+    "iphone": {
+      "question": "¿Usas iPhone?",
+      "yes": "Sí",
+      "no": "No, Android o solo la web"
     }
   },
   "fixed": {
@@ -683,7 +713,8 @@
     "needName": "Ponle un nombre al sobre.",
     "needAmount": "Escribe el tope del mes, por ejemplo 150000.",
     "needCategories": "Elige al menos una categoría.",
-    "tooManyCategories": "Un sobre puede tener hasta 20 categorías."
+    "tooManyCategories": "Un sobre puede tener hasta 20 categorías.",
+    "attention": "Sobres por llegar al tope"
   },
   "pots": {
     "title": "Ahorros",
@@ -774,12 +805,7 @@
     "title": "Plan del mes",
     "titleMonth": "Plan de {month}",
     "subtitle": "Lo que esperas ganar y gastar",
-    "spentOfPlanned": "Gastado de lo planeado",
-    "plannedClose": "Cierre planeado",
-    "actualClose": "Cierre real",
-    "closeIn": "Cierre en {currency}",
-    "closeDetail": "Ingresos {income} menos gastos {expense} menos apartado {aside}",
-    "actualDetail": "Real: {close} · Sin plan: {unplanned}",
+    "closeIn": "Cierras el mes en {currency}",
     "done": "Listo",
     "actual": "real {amount}",
     "income": "Ingresos",
@@ -806,7 +832,10 @@
     "categories": "Categorías (opcional)",
     "categoriesHint": "Para calcular cuánto llevas gastado en esta línea.",
     "needName": "Ponle un nombre a la línea.",
-    "confirmDelete": "¿Borrar «{name}» del plan?"
+    "confirmDelete": "¿Borrar «{name}» del plan?",
+    "closedIn": "Cerraste el mes en {currency}",
+    "plannedDetail": "Planeado {close}: ingresos {income} menos gastos {expense} menos apartado {aside}",
+    "soFarDetail": "Hasta hoy: entró {income}, gastaste {spent}, sin plan {unplanned}"
   },
   "yearly": {
     "title": "Gastos anuales",
@@ -825,5 +854,22 @@
     "needName": "Ponle un nombre al gasto.",
     "confirmDelete": "¿Borrar el gasto anual «{name}»?",
     "paidHint": "Marca el pago más cercano: el de este mes, el atrasado o el que viene."
+  },
+  "today": {
+    "title": "Para hoy",
+    "nothing": "Nada pendiente. Todo al día.",
+    "more": "Ver {count} más en Pagos"
+  },
+  "payments": {
+    "title": "Pagos",
+    "subtitle": "Lo que viene, de lo más cercano a lo más lejano",
+    "thisWeek": "Por pagar esta semana",
+    "soon": "Esta semana",
+    "later": "Más adelante",
+    "paid": "Ya pagado",
+    "cards": "Tarjetas",
+    "emptyTitle": "Nada por pagar todavía",
+    "empty": "Agrega un recordatorio para lo que Harina no ve, como la luz o el agua. Las tarjetas con su corte, los gastos anuales y los cobros fijos aparecen aquí solos.",
+    "hint": "Las tarjetas salen con su corte y su fecha de pago. Los fijos se cobran solos: aquí solo los ves venir."
   }
 }

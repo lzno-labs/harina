@@ -17,6 +17,7 @@ const state = {
   query: "",
   back: "#/",
   devices: [],
+  connections: 0,
   // Every row of every space the person is in, keyed by "space:id" (docs/design/people-and-spaces.md).
   all: { accounts: new Map(), categories: new Map(), transactions: new Map(), reminders: new Map(), budgets: new Map(), pots: new Map(), plan_lines: new Map(), yearly_expenses: new Map() },
   reminders: new Map(),
@@ -638,7 +639,7 @@ function viewMonth() {
   const prevCum = cumulative(prevYm, cur);
   const prevAt = isThis ? prevCum[Math.min(now.getDate(), prevCum.length) - 1] : prevCum[prevCum.length - 1];
   let vs;
-  if (!prevAt) vs = h("span", { class: "pill" }, icon("spark"), t("month.vsNone"));
+  if (!prevAt) vs = spent ? h("span", { class: "pill" }, icon("spark"), t("month.vsNone")) : null;
   else {
     const diff = (spent - prevAt) / prevAt;
     const vars = { pct: fmtPct(Math.abs(diff)), month: fmtMonthName(prevYm) };
@@ -657,34 +658,42 @@ function viewMonth() {
         )
       : null;
 
+  // «How am I doing?» (docs/design/ux-journeys.md): one sentence, what was spent against the plan,
+  // and the one close number the plan page and the assistant also show.
   const projection = isThis ? projectMonth(liveTx(), insights().recurring, cur, now) : null;
+  const plan = planStatus(live(state.plan_lines).filter((l) => l.month === state.month), live(state.yearly_expenses), liveTx(), state.month)
+    .byCurrency.find((c) => c.currency === cur);
+  const planned = plan && plan.level !== "none";
+  const past = state.month < monthOf(now);
+  const headline = planned
+    ? t(`month.status.${past ? "past" : "now"}.${plan.level}`, { amount: money(Math.max(0, plan.plannedClose - plan.estimatedClose), cur) })
+    : null;
+  const close = planned ? plan.estimatedClose : projection && earned ? earned - projection.projected - (plan?.setAside ?? 0) : null;
+  const ratio = planned && plan.plannedExpense ? spent / plan.plannedExpense : 0;
   const hero = h(
     "section",
-    { class: "card hero" },
+    { class: `card hero${planned ? " tappable" : ""}`, ...(planned ? openOnClick(() => (location.hash = "#/plan")) : {}) },
     h("div", { class: "label" }, h("span", { text: t("month.spentIn", { month: fmtMonthName(state.month) }) }), curToggle),
+    headline ? h("p", { class: `headline ${plan.level}`, text: headline }) : null,
     h("div", { class: "big num", text: money(spent, cur) }),
-    vs,
-    projection ? h("p", { class: "projection num", text: t("month.projection", { amount: money(projection.projected, cur) }) }) : null,
+    planned && plan.plannedExpense
+      ? h("div", { class: "hero-meter" },
+          h("div", { class: "bar" }, h("i", { width: `${Math.min(100, Math.round(ratio * 100))}%` })),
+          h("small", { class: "num", text: t("month.ofPlanned", { amount: money(plan.plannedExpense, cur) }) }))
+      : vs,
+    !planned && projection && spent ? h("p", { class: "projection num", text: t("month.projection", { amount: money(projection.projected, cur) }) }) : null,
     h(
       "div",
       { class: "hero-stats" },
+      close !== null
+        ? h("div", { class: "hero-stat" }, h("span", { text: t(past ? "month.closed" : "month.close") }), h("b", { class: "num", text: money(close, cur) }))
+        : null,
       h("div", { class: "hero-stat" }, h("span", { text: t("month.income") }), h("b", { class: "num", text: money(earned, cur) })),
-      h("div", { class: "hero-stat" }, h("span", { text: t("month.balance") }), h("b", { class: "num", text: money(earned - spent, cur) })),
     ),
   );
 
-  const pending = liveTx().filter(needsReview);
-  const inbox = pending.length
-    ? h(
-        "a",
-        { class: "inbox", href: "#/revisar" },
-        h("span", { class: "tile" }, icon("inbox")),
-        h("div", {}, h("b", { text: t("month.reviewTitle", { count: pending.length }) }), h("span", { text: t("month.reviewSub") })),
-        h("span", { class: "go" }, icon("right")),
-      )
-    : null;
-
-  const chart = h(
+  // The pace chart only once there is something to draw, this month or the one before.
+  const chart = !spent && !prevCum[prevCum.length - 1] ? null : h(
     "section",
     { class: "card" },
     h("div", { class: "card-head" }, h("h2", { text: t("month.pace") })),
@@ -741,7 +750,9 @@ function viewMonth() {
         h("button", { class: "icon-btn", "aria-label": t("month.next"), onclick: () => ((state.month = shiftMonth(state.month, 1)), viewMonth()) }, icon("right")),
       ),
     ),
-    h("div", { class: "grid dash" }, startCard(), nudgeCard(cur), h("div", { class: "grid" }, hero, inbox, remindersCard(), planCard(cur), chart), h("div", { class: "grid" }, budgetsCard(cur), fixedCard(cur), potsCard(), debtsCard(), catCard), recentCard),
+    // The order follows the questions (docs/design/ux-journeys.md): how am I doing, what do I have to
+    // do, where does the money go; the rest only when it has something to say.
+    h("div", { class: "grid dash" }, startCard(), nudgeCard(cur), h("div", { class: "grid" }, hero, todayCard(), budgetsCard(cur), chart), h("div", { class: "grid" }, catCard, potsCard(), debtsCard()), recentCard),
   );
 }
 
@@ -802,15 +813,39 @@ function nudgeCard(cur) {
   return null;
 }
 
-/** Three-step start list for a new installation; disappears when done or dismissed. */
+/**
+ * Start list for a new person; disappears when done or dismissed. It first asks whether they use an
+ * iPhone (docs/design/ux-journeys.md): Apple Pay capture is only there, so on Android or only on the
+ * web the steps are typing a movement, connecting an assistant and making a plan.
+ */
 function startCard() {
+  if (dismissed("harina.start.hidden")) return null;
+  const capture = liveTx().some((tx) => tx.source === "apple_pay");
+  let iphone = state.devices.length > 0 || capture ? "yes" : null;
+  try {
+    iphone ??= localStorage.getItem("harina.start.iphone");
+  } catch {
+    // private mode: ask again next time
+  }
+  const choose = (v) => {
+    try {
+      localStorage.setItem("harina.start.iphone", v);
+    } catch {
+      // private mode: this visit only
+    }
+    state.startIphone = v;
+    viewMonth();
+  };
+  iphone ??= state.startIphone ?? null;
   const steps = [
-    ["categories", live(state.categories).some((c) => c.updated_at > 0) || state.categories.size > 7, "#/ajustes"],
-    ["link", state.devices.length > 0, "#/ajustes"],
-    ["capture", liveTx().some((tx) => tx.source === "apple_pay"), null],
-    ["first", liveTx().length > 0, "#/nuevo"],
+    ["categories", live(state.categories).some((c) => c.updated_at > 0) || state.categories.size > 7, "#/ajustes/categorias"],
+    ...(iphone === "no"
+      ? [["first", liveTx().length > 0, "#/nuevo"], ["assistant", state.connections > 0, "#/ajustes/conexiones"], ["plan", live(state.plan_lines).length > 0, "#/plan"]]
+      : iphone === "yes"
+        ? [["link", state.devices.length > 0, "#/ajustes/iphones"], ["capture", capture, null], ["first", liveTx().length > 0, "#/nuevo"]]
+        : [["first", liveTx().length > 0, "#/nuevo"]]),
   ];
-  if (steps.every(([, done]) => done) || dismissed("harina.start.hidden")) return null;
+  if (steps.every(([, done]) => done)) return null;
   const doneCount = steps.filter(([, done]) => done).length;
   return h(
     "section",
@@ -831,6 +866,12 @@ function startCard() {
       }),
     ),
     h("div", { class: "bar" }, h("i", { width: `${(doneCount / steps.length) * 100}%`, bg: "linear-gradient(90deg, #ff9a3c, #ff4f6d, #8b5cf6)" })),
+    iphone
+      ? null
+      : h("div", { class: "ask-iphone" }, h("b", { text: t("start.iphone.question") }),
+          h("div", { class: "nudge-actions" },
+            h("button", { class: "btn primary", text: t("start.iphone.yes"), onclick: () => choose("yes") }),
+            h("button", { class: "btn", text: t("start.iphone.no"), onclick: () => choose("no") }))),
     h(
       "ol",
       { class: "steps" },
@@ -889,21 +930,6 @@ function fixedRow(r) {
   );
 }
 
-/** Dashboard card: fixed charges of the month in the hero currency and the next ones due. */
-function fixedCard(cur) {
-  const rec = insights().recurring.filter((r) => r.currency === cur);
-  if (!rec.length) return null;
-  const monthly = rec.reduce((a, r) => a + r.monthly, 0);
-  const upcoming = rec.filter((r) => r.status !== "scheduled").slice(0, 4);
-  return h(
-    "section",
-    { class: "card" },
-    h("div", { class: "card-head" }, h("h2", { text: t("fixed.title") }), h("a", { href: "#/fijos", text: t("month.seeAll") })),
-    h("p", { class: "fixed-total" }, h("b", { class: "num", text: money(monthly, cur) }), h("span", { text: t("fixed.perMonth", { count: rec.length }) })),
-    (upcoming.length ? upcoming : rec.slice(0, 3)).map(fixedRow),
-  );
-}
-
 /** A summary row that opens its editor on click, Enter or Space. */
 const openOnClick = (open) => ({
   role: "button",
@@ -920,13 +946,13 @@ const openOnClick = (open) => ({
 
 /** Envelopes of this month in the summary's currency (docs/design/budgets-reminders-savings.md). */
 function budgetsCard(cur) {
-  const list = live(state.budgets).filter((b) => b.currency === cur);
-  if (!list.length) return null;
+  // In the summary only the envelopes at 80 % or more: the rest are fine and live in their page.
   const txs = liveTx();
+  const list = live(state.budgets).filter((b) => b.currency === cur).map((b) => ({ b, st: budgetStatus(b, txs, state.month) })).filter(({ st }) => st.level !== "ok");
+  if (!list.length) return null;
   return h("section", { class: "card" },
-    h("div", { class: "card-head" }, h("h2", { text: t("budgets.title") }), h("a", { href: "#/ajustes/sobres", text: t("month.seeAll") })),
-    list.map((b) => {
-      const st = budgetStatus(b, txs, state.month);
+    h("div", { class: "card-head" }, h("h2", { text: t("budgets.attention") }), h("a", { href: "#/ajustes/sobres", text: t("month.seeAll") })),
+    list.map(({ b, st }) => {
       return h("div", { class: `meter ${st.level} tappable`, ...openOnClick(() => editBudget(b, router)) },
         h("div", { class: "meter-head" }, h("b", { text: b.name }),
           h("span", { class: "num", text: st.left >= 0 ? t("budgets.left", { amount: money(st.left, cur) }) : t("budgets.over", { amount: money(-st.left, cur) }) })),
@@ -980,16 +1006,72 @@ function potAccountFor(p, chosen) {
   return accs.length === 1 ? accs[0].id : null;
 }
 
-function remindersCard() {
-  const due = live(state.reminders)
-    .map((r) => ({ r, st: reminderStatus(r) }))
-    .filter(({ st }) => st.status !== "paid" && st.days <= 7)
-    .map(({ r, st }) => ({ days: st.days, el: reminderRow(r, st) }));
-  const all = [...due, ...upcomingExtras()].sort((a, b) => a.days - b.days);
-  if (!all.length) return null;
-  return h("section", { class: "card" },
-    h("div", { class: "card-head" }, h("h2", { text: t("reminders.upcoming") }), h("a", { href: "#/ajustes/recordatorios", text: t("month.seeAll") })),
-    all.map((x) => x.el));
+/**
+ * Everything that is paid outside Harina or charged by itself, as one list (docs/design/ux-journeys.md):
+ * reminders, cards, yearly expenses and fixed charges, each with its days to go and its row.
+ */
+function payments() {
+  const txs = liveTx();
+  const reminders = live(state.reminders).map((r) => {
+    const st = reminderStatus(r);
+    return { days: st.days, paid: st.status === "paid", amount: r.amount_minor ? { [r.currency ?? "CRC"]: r.amount_minor } : null, el: reminderRow(r, st) };
+  });
+  const cards = live(state.accounts).filter((a) => a.kind === "card").map((a) => ({ a, c: cardCycle(a, txs) })).filter(({ c }) => c)
+    .map(({ a, c }) => ({ days: c.days, paid: false, amount: c.statement ?? c.spent, el: cardRow(a, c) }));
+  const yearly = live(state.yearly_expenses).map((y) => {
+    const st = yearlyStatus(y);
+    return { days: st.days, paid: st.status === "paid", amount: { [y.currency]: y.amount_minor }, el: yearlyRow(y, st) };
+  });
+  const fixed = insights().recurring.map((r) => ({ days: r.daysToNext, paid: false, auto: true, amount: { [r.currency]: r.amount }, el: fixedRow(r) }));
+  return [...reminders, ...cards, ...yearly, ...fixed].sort((a, b) => a.days - b.days);
+}
+
+/** «Para hoy» in the summary: up to three things to do, each one tap away (docs/design/ux-journeys.md). */
+function todayCard() {
+  const pending = liveTx().filter(needsReview);
+  const due = payments().filter((p) => !p.paid && !p.auto && p.days <= 3);
+  const items = [
+    pending.length
+      ? h("a", { class: "inbox", href: "#/revisar" },
+          h("span", { class: "tile" }, icon("inbox")),
+          h("div", {}, h("b", { text: t("month.reviewTitle", { count: pending.length }) }), h("span", { text: t("month.reviewSub") })),
+          h("span", { class: "go" }, icon("right")))
+      : null,
+    ...due.map((p) => p.el),
+  ].filter(Boolean);
+  const anything = liveTx().length || live(state.reminders).length || live(state.yearly_expenses).length;
+  if (!items.length && !anything) return null;
+  const more = items.length - 3;
+  return h("section", { class: "card today" },
+    h("div", { class: "card-head" }, h("h2", { text: t("today.title") }), h("a", { href: "#/pagos", text: t("payments.title") })),
+    items.length ? items.slice(0, 3) : h("p", { class: "muted", text: t("today.nothing") }),
+    more > 0 ? h("a", { class: "link-btn", href: "#/pagos", text: t("today.more", { count: more }) }) : null);
+}
+
+/** #/pagos: what is coming, from soonest; amounts due this week per currency on top. */
+function viewPayments() {
+  const all = payments();
+  const open = all.filter((p) => !p.paid);
+  const week = {};
+  for (const p of open.filter((x) => x.days <= 7)) for (const [c, v] of Object.entries(p.amount ?? {})) week[c] = (week[c] ?? 0) + v;
+  const group = (title, list) => (list.length ? [h("p", { class: "group-title", text: title }), h("div", { class: "group" }, list.map((p) => p.el))] : []);
+  render(
+    h("div", { class: "page-head" }, h("div", {}, h("p", { class: "eyebrow", text: t("payments.subtitle") }), h("h1", { text: t("payments.title") }))),
+    Object.keys(week).length
+      ? h("section", { class: "card stat" }, h("span", { text: t("payments.thisWeek") }), h("b", { class: "num", text: amountsText(week) }))
+      : null,
+    all.length ? null : h("section", { class: "card empty" }, h("span", { class: "big-emoji", text: "🗓️" }), h("b", { text: t("payments.emptyTitle") }), t("payments.empty")),
+    ...group(t("payments.soon"), open.filter((p) => p.days <= 7)),
+    ...group(t("payments.later"), open.filter((p) => p.days > 7)),
+    ...group(t("payments.paid"), all.filter((p) => p.paid)),
+    h("div", { class: "actions-row" }, h("button", { class: "btn primary", onclick: () => editReminder(null, viewPayments) }, icon("plus"), t("reminders.create"))),
+    h("div", { class: "chips wrap" },
+      h("a", { class: "chip", href: "#/ajustes/recordatorios", text: t("reminders.title") }),
+      h("a", { class: "chip", href: "#/ajustes/anuales", text: t("yearly.title") }),
+      h("a", { class: "chip", href: "#/fijos", text: t("fixed.title") }),
+      h("a", { class: "chip", href: "#/ajustes/tarjetas", text: t("payments.cards") })),
+    h("p", { class: "eyebrow", text: t("payments.hint") }),
+  );
 }
 
 function reminderRow(r, st = reminderStatus(r)) {
@@ -1043,7 +1125,8 @@ function txRow(tx) {
   const c = state.categories.get(tx.category_id);
   const acc = state.accounts.get(tx.account_id);
   const pot = tx.pot_id ? state.pots.get(tx.pot_id) : null;
-  const first = tx.kind === "saving" ? t("pots.toPot", { name: pot?.name ?? "" }) : tx.kind === "withdrawal" ? t("pots.fromPot", { name: pot?.name ?? "" }) : categoryName(c);
+  // Income needs no category, so it does not say «Sin categoría».
+  const first = tx.kind === "saving" ? t("pots.toPot", { name: pot?.name ?? "" }) : tx.kind === "withdrawal" ? t("pots.fromPot", { name: pot?.name ?? "" }) : tx.kind === "income" && !c ? t("form.income") : categoryName(c);
   const sub = [first, tx.kind === "expense" && pot ? t("pots.paidWith", { name: pot.name }) : null, acc && !acc.deleted ? acc.name : null, addedBy(tx)].filter(Boolean).join(" · ");
   const amount = tx.needs_review && tx.raw_amount && !tx.amount_minor
     ? h("div", { class: "amt" }, h("small", { text: t("review.fixAmount") }), tx.raw_amount)
@@ -1083,12 +1166,13 @@ function viewMovements() {
     ["expense", "movements.expenses"],
     ["income", "movements.incomes"],
     ["apple_pay", "movements.applePay"],
+    ["review", "movements.review"],
   ];
   const listBox = h("div");
   const draw = () => {
     const q = merchantKey(state.query);
     const txs = liveTx()
-      .filter((tx) => state.filter === "all" || tx.kind === state.filter || tx.source === state.filter)
+      .filter((tx) => state.filter === "all" || (state.filter === "review" ? needsReview(tx) : tx.kind === state.filter || tx.source === state.filter))
       .filter((tx) => !q || merchantKey(`${tx.merchant ?? ""} ${tx.note ?? ""} ${categoryName(state.categories.get(tx.category_id))}`).includes(q))
       .sort((a, b) => b.occurred_at.localeCompare(a.occurred_at));
     listBox.replaceChildren(
@@ -2133,20 +2217,6 @@ function accountSub(a) {
 }
 
 /** Card payments due within 7 days and yearly expenses within 30, for «Próximos pagos». */
-function upcomingExtras() {
-  const txs = liveTx();
-  const cards = live(state.accounts)
-    .filter((a) => a.kind === "card")
-    .map((a) => ({ a, c: cardCycle(a, txs) }))
-    .filter(({ c }) => c && c.days <= 7)
-    .map(({ a, c }) => ({ days: c.days, el: cardRow(a, c) }));
-  const yearly = live(state.yearly_expenses)
-    .map((y) => ({ y, st: yearlyStatus(y) }))
-    .filter(({ st }) => st.status === "this_month" || st.status === "late" || (st.status === "soon" && st.days <= 30))
-    .map(({ y, st }) => ({ days: st.days, el: yearlyRow(y, st) }));
-  return [...cards, ...yearly];
-}
-
 function cardRow(a, c) {
   const when = c.status === "today" ? t("reminders.today") : c.days === 1 ? t("reminders.tomorrow") : t("reminders.inDays", { days: c.days });
   const amount = c.statement ? amountsText(c.statement) : amountsText(c.spent);
@@ -2160,9 +2230,21 @@ function cardRow(a, c) {
 function yearlyRow(y, st = yearlyStatus(y), tap = true) {
   const when = st.status === "paid" ? t("yearly.paid") : st.status === "this_month" ? t("yearly.thisMonth") : st.status === "late" ? t("yearly.late") : t("yearly.inMonth", { month: fmtMonthName(st.due.slice(0, 7)) });
   const tone = st.status === "late" ? "late" : st.status === "this_month" ? "today" : st.status;
-  return h("div", { class: `row reminder ${tone}${tap ? " tappable" : ""}`, ...(tap ? openOnClick(() => editYearly(y, router)) : {}) },
+  const due = st.status === "this_month" || st.status === "late";
+  return h("div", { class: `row reminder ${tone}` },
     h("span", { class: "tile sm", bg: "linear-gradient(135deg, #22c58b, #0ea5a4)" }, icon("calendar")),
-    h("div", { class: "grow" }, h("b", { text: y.name }), h("span", { class: "num", text: [when, money(y.amount_minor, y.currency), y.owner].filter(Boolean).join(" · ") })));
+    h("div", { class: `grow${tap ? " tappable" : ""}`, ...(tap ? openOnClick(() => editYearly(y, router)) : {}) }, h("b", { text: y.name }), h("span", { class: "num", text: [when, money(y.amount_minor, y.currency), y.owner].filter(Boolean).join(" · ") })),
+    due ? h("button", { class: "btn", onclick: () => payYearly(y, st) }, icon("check"), t("reminders.payNow")) : null);
+}
+
+/** «Ya pagué» on a yearly expense: checks it off for its year and opens the form filled in, as reminders do. */
+function payYearly(y, st) {
+  guarded(async () => {
+    const year = Number(st.due.slice(0, 4));
+    await save("yearly_expenses", { ...y, category_ids: ids(y.category_ids), paid_year: Math.max(year, y.paid_year ?? 0) });
+    state.prefill = { merchant: y.name, amount_minor: y.amount_minor, currency: y.currency, category_id: ids(y.category_ids)[0] ?? null };
+    location.hash = "#/nuevo";
+  });
 }
 
 function debtsCard() {
@@ -2177,24 +2259,6 @@ function debtsCard() {
         h("div", { class: "meter-head" }, h("b", { text: a.name }), h("span", { class: "num", text: bal ? money(bal, a.currency) : "" })),
         h("small", { class: "num", text: !p ? t("loans.needData") : p.never ? t("loans.never") : t("loans.payoff", { month: fmtMonth(p.payoff), months: p.months }) }));
     }));
-}
-
-/** The month's plan in the summary: planned and actual close per currency. */
-function planCard(cur) {
-  const lines = live(state.plan_lines).filter((l) => l.month === state.month);
-  const yearly = live(state.yearly_expenses);
-  if (!lines.length && !yearly.length) return null;
-  const st = planStatus(lines, yearly, liveTx(), state.month).byCurrency.find((c) => c.currency === cur);
-  if (!st) return null;
-  const ratio = st.plannedExpense ? st.actualSpent / (st.plannedExpense + st.setAside) : 0;
-  return h("section", { class: "card tappable", ...openOnClick(() => (location.hash = "#/plan")) },
-    h("div", { class: "card-head" }, h("h2", { text: t("plan.titleMonth", { month: fmtMonthName(state.month) }) }), h("a", { href: "#/plan", text: t("month.seeAll") })),
-    h("div", { class: `meter ${ratio >= 1 ? "over" : ratio >= 0.8 ? "warn" : "ok"}` },
-      h("div", { class: "meter-head" }, h("b", { text: t("plan.spentOfPlanned") }), h("span", { class: "num", text: `${money(st.actualSpent, cur)} / ${money(st.plannedExpense + st.setAside, cur)}` })),
-      h("div", { class: "bar" }, h("span", { pct: Math.min(100, Math.round(ratio * 100)) }))),
-    h("div", { class: "plan-close" },
-      h("div", {}, h("span", { text: t("plan.plannedClose") }), h("b", { class: "num", text: money(st.plannedClose, cur) })),
-      h("div", {}, h("span", { text: t("plan.actualClose") }), h("b", { class: "num", text: money(st.actualClose, cur) }))));
 }
 
 /** #/plan: the month's lines by income and priority, the yearly set-aside and the close. */
@@ -2227,11 +2291,12 @@ function viewPlan() {
         h("button", { class: "icon-btn", "aria-label": t("month.next"), onclick: () => ((state.month = shiftMonth(state.month, 1)), viewPlan()) }, icon("right")))),
     h("div", { class: "grid two-up" },
       st.byCurrency.map((c) =>
+        // docs/design/ux-journeys.md: the estimated close is the number; planned and «so far» explain it.
         h("section", { class: "card stat plan-stat" },
-          h("span", { text: t("plan.closeIn", { currency: c.currency }) }),
-          h("b", { class: "num", text: money(c.plannedClose, c.currency) }),
-          h("small", { class: "num", text: t("plan.closeDetail", { income: money(c.plannedIncome, c.currency), expense: money(c.plannedExpense, c.currency), aside: money(c.setAside, c.currency) }) }),
-          h("small", { class: "num", text: t("plan.actualDetail", { close: money(c.actualClose, c.currency), unplanned: money(c.unplanned, c.currency) }) })))),
+          h("span", { text: t(month < monthOf(new Date()) ? "plan.closedIn" : "plan.closeIn", { currency: c.currency }) }),
+          h("b", { class: `num ${c.level}`, text: money(c.estimatedClose, c.currency) }),
+          h("small", { class: "num", text: t("plan.plannedDetail", { close: money(c.plannedClose, c.currency), income: money(c.plannedIncome, c.currency), expense: money(c.plannedExpense, c.currency), aside: money(c.setAside, c.currency) }) }),
+          h("small", { class: "num", text: t("plan.soFarDetail", { income: money(c.actualIncome, c.currency), spent: money(c.actualSpent, c.currency), unplanned: money(c.unplanned, c.currency) }) })))),
     canCopy ? h("section", { class: "card" }, h("p", { text: t("plan.emptyCopy", { month: fmtMonthName(prevMonth) }) }),
       h("button", { class: "btn primary", onclick: () => guarded(async () => {
         const rows = copyPlan(all, month, () => crypto.randomUUID());
@@ -2600,6 +2665,7 @@ function router() {
   if (hash === "#/nuevo") return viewForm();
   if (hash === "#/movimientos") return viewMovements();
   if (hash === "#/fijos") return viewFixed();
+  if (hash === "#/pagos") return viewPayments();
   if (hash === "#/plan") return viewPlan();
   if (hash === "#/revisar") return viewReview();
   const settings = hash.match(/^#\/ajustes(?:\/([a-z]+))?$/);
@@ -2674,7 +2740,9 @@ async function boot() {
   if (consent) return viewConsent(consent);
   await guarded(async () => {
     await loadAll();
-    state.devices = (await api("/api/devices")).devices;
+    const [{ devices }, { connections }] = await Promise.all([api("/api/devices"), api("/api/connections")]);
+    state.devices = devices;
+    state.connections = connections.length;
   });
   shell();
   router();

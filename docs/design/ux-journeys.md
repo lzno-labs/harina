@@ -1,7 +1,7 @@
 # Design: customer journeys and a simpler app
 
 - **Issue:** owner request, 2026-12-08: «ya que tenemos muchas nuevas características… mejorar el UX. Piensa en customer journeys».
-- **Status:** Proposed. The owner picks the phases and answers the open decisions below.
+- **Status:** Approved. The owner delegated the decisions on 2026-12-08 («toma tú las decisiones»). They are recorded below. Phase 1 is built in the same PR as this status change.
 - **Author:** owner session (claude)
 - **Touches:** navigation and screens on web and iPhone. No new data in phase 1, no AI, no cost.
 
@@ -109,11 +109,18 @@ Seen in the web with a seeded month (empty person and full person) and in the iP
   - A plan line can be «Aporte a Casa», so each person's personal plan includes their share.
   - A person invited to a space gets a short start that asks only for their own cards and personal plan.
 
-## Decisions for the owner
+## Decisions
 
-1. **Envelopes into the plan?** A plan line with categories already measures real against planned. I recommend giving plan lines the 80 % and 100 % alerts and showing «Sobres» as those lines. Existing envelopes keep working. This changes the PRD (version 2.1).
-2. **Remove the «Revisar» tab** (phase 2)? I recommend it: the queue moves to the summary and to Movements, and «Plan» takes the tab.
-3. **Phases.** I recommend phase 1 now (web and iPhone together, one PR), then phase 2, then phase 3.
+Taken on 2026-12-08 by the owner session, under the owner's delegation. Each one can be reverted.
+
+1. **Envelopes become plan lines with alerts** (phase 2). A plan line with categories already measures real against planned. It gets the 80 % and 100 % alerts, and «Sobres» shows those lines. Existing envelopes keep working. The PRD change goes to the owner with the `dueño` label.
+2. **The «Revisar» tab goes away** (phase 2). The queue is the first item of «Para hoy» and a filter in Movements, with the badge on Movements. «Plan» takes the tab.
+3. **Phases in order, each one its own PR:** phase 1 now (web, iPhone and MCP together), then phase 2, then phase 3.
+4. **Phase 1 details:**
+   - Envelopes show in the summary only at 80 % or more.
+   - The fixed charges card and the plan card leave the summary. The hero shows the plan, and «Pagos» shows the fixed charges.
+   - The pace chart shows only when there is spending this month or the one before.
+   - «Ya pagué» applies to reminders and yearly expenses. A card payment is a transfer and fixed charges come by themselves, so those rows have no button.
 
 ## Relevant ADRs
 

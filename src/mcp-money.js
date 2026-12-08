@@ -120,6 +120,9 @@ function totalsOut(st) {
     actual_spent: money(c.actualSpent, c.currency),
     actual_close: signed(c.actualClose, c.currency),
     unplanned_spending: money(c.unplanned, c.currency),
+    // docs/design/ux-journeys.md: the one close number the app shows.
+    estimated_close: signed(c.estimatedClose, c.currency),
+    on_track: c.level,
     by_priority: Object.entries(c.byPriority).map(([p, b]) => ({ priority: Number(p), planned: money(b.planned, c.currency), lines: b.lines, done: b.done })),
   }));
 }

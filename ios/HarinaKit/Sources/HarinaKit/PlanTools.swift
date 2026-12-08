@@ -93,8 +93,19 @@ public enum PlanTools {
         public var actualSpent: Int64
         public var actualClose: Int64
         public var unplanned: Int64
+        /// The planned income, or what came in when that is more.
+        public var expectedIncome: Int64 = 0
+        /// Every expense line at its plan, or at what it already reached when that is more.
+        public var expectedExpense: Int64 = 0
+        /// The one close number the app shows (docs/design/ux-journeys.md).
+        public var estimatedClose: Int64 = 0
+        public var level: PlanLevel = .none
         public var byPriority: [Int: Priority]
     }
+
+    /// Whether the month is on track with its plan: `none` without a plan, `over` when the estimated
+    /// close is below zero, `watch` when it is below the planned close.
+    public enum PlanLevel: String, Sendable { case none, ok, watch, over }
 
     public struct PlanState: Equatable, Sendable {
         public var byCurrency: [CurrencyPlan]
@@ -130,6 +141,13 @@ public enum PlanTools {
             let covered = Set(ls.filter { $0.kind == "expense" }.flatMap(\.categoryIds))
             let unplanned = txc.filter { $0.kind == "expense" && !($0.category_id.map(covered.contains) ?? false) }
                 .reduce(Int64(0)) { $0 + $1.amount_minor }
+            // Same rule as public/insights.js planStatus.
+            let expectedIncome = max(income, actualIncome)
+            let expectedExpense = ls.filter { $0.kind == "expense" }.reduce(Int64(0)) { acc, l in
+                acc + max(l.amount_minor, (actual[l.id] ?? nil) ?? 0)
+            }
+            let estimated = expectedIncome - expectedExpense - unplanned - a
+            let level: PlanLevel = ls.isEmpty ? .none : estimated < 0 ? .over : estimated < income - expense - a ? .watch : .ok
             var byPriority: [Int: Priority] = [:]
             for l in ls where l.kind == "expense" {
                 let p = l.priority ?? 4
@@ -139,7 +157,9 @@ public enum PlanTools {
             }
             return CurrencyPlan(currency: cur, plannedIncome: income, plannedExpense: expense, setAside: a,
                                 plannedClose: income - expense - a, actualIncome: actualIncome, actualSpent: actualSpent,
-                                actualClose: actualIncome - actualSpent, unplanned: unplanned, byPriority: byPriority)
+                                actualClose: actualIncome - actualSpent, unplanned: unplanned,
+                                expectedIncome: expectedIncome, expectedExpense: expectedExpense, estimatedClose: estimated, level: level,
+                                byPriority: byPriority)
         }
         return PlanState(byCurrency: byCurrency, actual: actual)
     }

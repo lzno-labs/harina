@@ -104,8 +104,15 @@ test("plan: planned and actual close per currency, line actuals, set-aside and u
   assert.equal(crc.unplanned, 100000, "spending outside every line's categories");
   assert.deepEqual(crc.byPriority[1], { planned: 700000, done: 1, lines: 2 });
   assert.deepEqual(st.actual, { i: null, s: 250000, c: null, f: 150000, u: null });
+  // One close number: income 1 100 000 (more than planned) minus each line at its plan or what it
+  // reached (300 000 + 400 000 + 150 000) minus unplanned 100 000 minus the set-aside 10 000.
+  assert.deepEqual([crc.expectedIncome, crc.expectedExpense, crc.estimatedClose, crc.level], [1100000, 850000, 140000, "watch"]);
   const usd = st.byCurrency.find((c) => c.currency === "USD");
   assert.equal(usd.plannedClose, -5200);
+  assert.deepEqual([usd.estimatedClose, usd.level], [-5200, "over"], "a plan that closes below zero is never on track");
+  const ok = planStatus([{ id: "i", month: "2026-12", kind: "income", amount_minor: 800000, currency: "CRC" }, { id: "s", month: "2026-12", kind: "expense", amount_minor: 300000, currency: "CRC", category_ids: '["sup"]' }], [], txs, "2026-12");
+  assert.deepEqual([ok.byCurrency[0].estimatedClose, ok.byCurrency[0].level], [1100000 - 300000 - 250000, "ok"], "more income than planned makes up for 250 000 of unplanned spending");
+  assert.equal(planStatus([], [], txs, "2026-12").byCurrency[0].level, "none", "without a plan there is nothing to be on track with");
   assert.deepEqual(yearlySetAside([{ amount_minor: 70166400, currency: "CRC" }]), { CRC: 5847200 });
 });
 
