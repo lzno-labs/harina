@@ -315,3 +315,194 @@ export function reminderStatus(reminder, now = new Date()) {
   const status = paid ? "paid" : days < 0 ? "late" : days === 0 ? "today" : days <= 3 ? "soon" : "upcoming";
   return { due: `${due.getFullYear()}-${pad2(due.getMonth() + 1)}-${pad2(due.getDate())}`, days, status };
 }
+
+// ---------- monthly plan, yearly expenses, card cycles and debts (docs/design/plan-accounts-debts.md) ----------
+
+const idList = (v) => (Array.isArray(v) ? v : v ? JSON.parse(v) : []);
+const parseBalances = (v) => (v && typeof v === "object" ? v : v ? JSON.parse(v) : {});
+const shiftYm = (ym, n) => {
+  const [y, m] = ym.split("-").map(Number);
+  const d = new Date(y, m - 1 + n, 1);
+  return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}`;
+};
+const ymd = (d) => `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;
+/** Day `day` of a month (0-based month), or its last day when the month is shorter. */
+const clampDay = (y, m, day) => new Date(y, m, Math.min(day, new Date(y, m + 1, 0).getDate()));
+const startOfDay = (d) => new Date(d.getFullYear(), d.getMonth(), d.getDate());
+const daysBetween = (a, b) => Math.round((b - a) / 86400000);
+
+/** Set-aside per month for yearly expenses: each amount divided by 12, per currency. */
+export function yearlySetAside(items) {
+  const out = {};
+  for (const y of items) if (!y.deleted) out[y.currency] = (out[y.currency] ?? 0) + y.amount_minor;
+  for (const c of Object.keys(out)) out[c] = Math.round(out[c] / 12);
+  return out;
+}
+
+/**
+ * A month's plan against what happened, per currency, and each line's actual (null for a line
+ * without categories, which the person checks off by hand).
+ */
+export function planStatus(lines, yearly, txs, month) {
+  const mine = lines.filter((l) => !l.deleted && l.month === month);
+  const inMonth = txs.filter((t) => !t.deleted && (t.kind === "expense" || t.kind === "income") && localMonth(t.occurred_at) === month);
+  const setAside = yearlySetAside(yearly);
+  const currencies = new Set([...mine.map((l) => l.currency), ...inMonth.map((t) => t.currency), ...Object.keys(setAside)]);
+  const actual = {};
+  for (const l of mine) {
+    const ids = new Set(idList(l.category_ids));
+    actual[l.id] = ids.size
+      ? inMonth.filter((t) => t.kind === l.kind && t.currency === l.currency && ids.has(t.category_id)).reduce((a, t) => a + t.amount_minor, 0)
+      : null;
+  }
+  const byCurrency = [...currencies].sort().map((currency) => {
+    const ls = mine.filter((l) => l.currency === currency);
+    const sum = (list) => list.reduce((a, x) => a + x.amount_minor, 0);
+    const plannedIncome = sum(ls.filter((l) => l.kind === "income"));
+    const plannedExpense = sum(ls.filter((l) => l.kind === "expense"));
+    const aside = setAside[currency] ?? 0;
+    const txc = inMonth.filter((t) => t.currency === currency);
+    const actualIncome = sum(txc.filter((t) => t.kind === "income"));
+    const actualSpent = sum(txc.filter((t) => t.kind === "expense"));
+    const covered = new Set(ls.filter((l) => l.kind === "expense").flatMap((l) => idList(l.category_ids)));
+    const unplanned = sum(txc.filter((t) => t.kind === "expense" && !covered.has(t.category_id)));
+    const byPriority = {};
+    for (const l of ls.filter((x) => x.kind === "expense")) {
+      const p = l.priority ?? 4;
+      const b = (byPriority[p] ??= { planned: 0, done: 0, lines: 0 });
+      b.planned += l.amount_minor;
+      b.lines++;
+      if (l.done) b.done++;
+    }
+    return {
+      currency,
+      plannedIncome,
+      plannedExpense,
+      setAside: aside,
+      plannedClose: plannedIncome - plannedExpense - aside,
+      actualIncome,
+      actualSpent,
+      actualClose: actualIncome - actualSpent,
+      unplanned,
+      byPriority,
+    };
+  });
+  return { byCurrency, actual };
+}
+
+/** New rows for `month` with the lines of the month before, unchecked. */
+export function copyPlan(lines, month, newId) {
+  const prev = shiftYm(month, -1);
+  return lines
+    .filter((l) => !l.deleted && l.month === prev)
+    .map(({ seq: _s, updated_at: _u, ...l }) => ({ ...l, id: newId(), month, done: false, category_ids: idList(l.category_ids) }));
+}
+
+/**
+ * Next due month of a yearly expense (its first day), days until then and status: this_month, paid
+ * (the next one is already paid), late (its month was last month and it is not paid; after that it
+ * rolls to next year), soon (60 days) or upcoming.
+ */
+export function yearlyStatus(item, now = new Date()) {
+  const today = startOfDay(now);
+  const y = today.getFullYear();
+  const m = today.getMonth() + 1;
+  const paidYear = item.paid_year ?? 0;
+  const prevMonth = m === 1 ? 12 : m - 1;
+  const prevYear = m === 1 ? y - 1 : y;
+  let dueYear;
+  let status;
+  if (item.month_of_year === m) {
+    dueYear = y;
+    status = paidYear >= y ? "paid" : "this_month";
+  } else if (item.month_of_year === prevMonth && paidYear < prevYear) {
+    dueYear = prevYear;
+    status = "late";
+  } else {
+    dueYear = item.month_of_year > m ? y : y + 1;
+    if (paidYear >= dueYear) status = "paid";
+  }
+  const due = new Date(dueYear, item.month_of_year - 1, 1);
+  const days = daysBetween(today, due);
+  status ??= days <= 60 ? "soon" : "upcoming";
+  return { due: ymd(due), days, status };
+}
+
+/**
+ * A card's cycle: last and next cut-off, the due date of the open statement (the due day after the
+ * last cut-off, or after the next one once that passed), spending since the last cut-off per
+ * currency, and the statement's balances when they are from on or after the last cut-off.
+ */
+export function cardCycle(account, txs, now = new Date()) {
+  const c = account.closing_day;
+  const d = account.due_day;
+  if (!c || !d) return null;
+  const today = startOfDay(now);
+  const thisClosing = clampDay(today.getFullYear(), today.getMonth(), c);
+  const last = today >= thisClosing ? thisClosing : clampDay(today.getFullYear(), today.getMonth() - 1, c);
+  const next = clampDay(last.getFullYear(), last.getMonth() + 1, c);
+  const dueAfter = (closing) => (d > c ? clampDay(closing.getFullYear(), closing.getMonth(), d) : clampDay(closing.getFullYear(), closing.getMonth() + 1, d));
+  let due = dueAfter(last);
+  const open = due >= today;
+  if (!open) due = dueAfter(next);
+  const days = daysBetween(today, due);
+  const spent = {};
+  for (const t of txs) {
+    if (t.deleted || t.kind !== "expense" || t.account_id !== account.id) continue;
+    const day = startOfDay(new Date(t.occurred_at));
+    if (day > last && day <= today) spent[t.currency] = (spent[t.currency] ?? 0) + t.amount_minor;
+  }
+  const statement = open && account.balance_on && account.balance_on >= ymd(last) ? parseBalances(account.balances) : null;
+  return {
+    lastClosing: ymd(last),
+    nextClosing: ymd(next),
+    due: ymd(due),
+    days,
+    status: days === 0 ? "today" : days <= 3 ? "soon" : "upcoming",
+    spent,
+    statement,
+  };
+}
+
+export const MAX_LOAN_MONTHS = 600;
+
+function amortize(balance, monthlyRate, payment, lump = 0) {
+  let b = balance - lump;
+  let months = 0;
+  let interest = 0;
+  while (b > 0) {
+    if (months >= MAX_LOAN_MONTHS) return { never: true, months, interest };
+    const i = Math.round(b * monthlyRate);
+    if (payment <= i) return { never: true, months, interest };
+    interest += i;
+    b = b + i - payment;
+    months++;
+  }
+  return { never: false, months, interest };
+}
+
+/**
+ * A loan month by month: interest is balance times rate over 12, the payment (plus the planned
+ * extra) goes against it. Returns months left, payoff month and interest left, with and without the
+ * extra payment and a one-time payment, and what they save. Null without balance or payment.
+ */
+export function loanProjection(account, { extra = account.extra_minor ?? 0, lump = 0 } = {}, now = new Date()) {
+  const cur = account.currency;
+  const balance = cur ? parseBalances(account.balances)[cur] : undefined;
+  if (!balance || balance <= 0 || !account.payment_minor) return null;
+  const r = (account.rate_bp ?? 0) / 10000 / 12;
+  const base = amortize(balance, r, account.payment_minor);
+  const plan = amortize(balance, r, account.payment_minor + (extra || 0), lump || 0);
+  const start = account.balance_on ? account.balance_on.slice(0, 7) : localMonth(now);
+  return {
+    balance,
+    currency: cur,
+    months: plan.never ? null : plan.months,
+    payoff: plan.never ? null : shiftYm(start, plan.months),
+    interest: plan.never ? null : plan.interest,
+    never: plan.never,
+    base: base.never ? null : { months: base.months, payoff: shiftYm(start, base.months), interest: base.interest },
+    savedMonths: base.never || plan.never ? null : base.months - plan.months,
+    savedInterest: base.never || plan.never ? null : base.interest - plan.interest,
+  };
+}

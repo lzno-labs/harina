@@ -4,8 +4,8 @@ import HarinaKit
 import SwiftData
 import UserNotifications
 
-/// Local notifications for fixed charges, payment reminders and envelopes
-/// (docs/design/budgets-reminders-savings.md). Nothing leaves the phone.
+/// Local notifications for fixed charges, payment reminders, envelopes, card due dates and yearly
+/// expenses (docs/design/budgets-reminders-savings.md, docs/design/plan-accounts-debts.md). Nothing leaves the phone.
 @MainActor
 enum Reminders {
     static let prefix = "harina.alert."
@@ -52,6 +52,28 @@ enum Reminders {
                     guard let day = cal.date(byAdding: .day, value: offset, to: st.due), let when = at(day), when > now else { continue }
                     let body = amount.map { String(localized: "alerts.reminderAmount \($0)") } ?? L("alerts.reminderNoAmount")
                     alerts.append((prefix + "rem.\(r.uid).\(offset)", when, L(key) + " " + r.name, body))
+                }
+            }
+            // Card due dates and yearly expenses (docs/design/plan-accounts-debts.md).
+            let accounts = (try? context.fetch(FetchDescriptor<AccountItem>(predicate: #Predicate { $0.deleted == false }))) ?? []
+            let cardTxs = ((try? context.fetch(FetchDescriptor<Movement>(predicate: #Predicate { $0.deleted == false && $0.accountId != nil }))) ?? []).map(\.dto)
+            for a in accounts where a.kind == "card" {
+                guard let c = PlanTools.cardCycle(a.dto, cardTxs, now: now), let due = ISODate.day(from: c.due) else { continue }
+                let amount = c.statement.map(PlanText.amounts) ?? ""
+                for (offset, key) in [(-3, "alerts.cardSoon"), (0, "alerts.cardToday")] {
+                    guard let day = cal.date(byAdding: .day, value: offset, to: cal.startOfDay(for: due)), let when = at(day), when > now else { continue }
+                    let body = amount.isEmpty ? L("alerts.cardNoAmount") : String(localized: "alerts.cardAmount \(amount)")
+                    alerts.append((prefix + "card.\(a.id).\(c.due).\(offset)", when, String(format: L(key), a.name), body))
+                }
+            }
+            let yearly = (try? context.fetch(FetchDescriptor<YearlyItem>(predicate: #Predicate { $0.deleted == false }))) ?? []
+            for y in yearly {
+                let st = PlanTools.yearly(y.dto, now: now)
+                guard st.status != .paid, st.status != .late, let first = ISODate.day(from: st.due) else { continue }
+                let money = Formatting.money(y.amountMinor, y.currency)
+                for (months, key) in [(-1, "alerts.yearlyNextMonth"), (0, "alerts.yearlyThisMonth")] {
+                    guard let day = cal.date(byAdding: .month, value: months, to: cal.startOfDay(for: first)), let when = at(day), when > now else { continue }
+                    alerts.append((prefix + "year.\(y.uid).\(st.due).\(months)", when, String(format: L(key), y.name), money))
                 }
             }
         }

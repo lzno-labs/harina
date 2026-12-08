@@ -17,21 +17,24 @@ export async function exportJson(db, spaces) {
   if (!spaces?.length) throw new Error("no spaces");
   const w = `space_id IN (${spaces.map(() => "?").join(",")})`;
   const live = (t) => db.all(`SELECT * FROM ${t} WHERE deleted = 0 AND ${w} ORDER BY ${t === "transactions" ? "occurred_at" : "id"}`, spaces);
-  const [accounts, categories, transactions, reminders, budgets, pots] = await Promise.all(
-    ["accounts", "categories", "transactions", "reminders", "budgets", "pots"].map(live),
+  const [accounts, categories, transactions, reminders, budgets, pots, planLines, yearly] = await Promise.all(
+    ["accounts", "categories", "transactions", "reminders", "budgets", "pots", "plan_lines", "yearly_expenses"].map(live),
   );
+  const ids = (v) => (v ? JSON.parse(v) : []);
   const strip = ({ seq: _s, deleted: _d, ...r }) => r;
   return {
     format: "harina-export",
     version: 2,
     spaces: await db.all(`SELECT id, kind, name FROM spaces WHERE id IN (${spaces.map(() => "?").join(",")})`, spaces),
     exported_at: new Date().toISOString(),
-    accounts: accounts.map(strip),
+    accounts: accounts.map((a) => ({ ...strip(a), balances: a.balances ? JSON.parse(a.balances) : null })),
     categories: categories.map(strip),
     transactions: transactions.map((t) => ({ ...strip(t), amount: formatMinor(t.amount_minor, t.currency) })),
     reminders: reminders.map(strip),
     budgets: budgets.map((b) => ({ ...strip(b), category_ids: JSON.parse(b.category_ids) })),
     pots: pots.map(strip),
+    plan_lines: planLines.map((l) => ({ ...strip(l), category_ids: ids(l.category_ids), amount: formatMinor(l.amount_minor, l.currency) })),
+    yearly_expenses: yearly.map((y) => ({ ...strip(y), category_ids: ids(y.category_ids), amount: formatMinor(y.amount_minor, y.currency) })),
   };
 }
 
@@ -75,17 +78,19 @@ export async function exportCsv(db, spaces, lang = "es") {
 /** Deletes every movement, category and account of a space (as tombstones, so iPhones sync the deletion). */
 export async function deleteAllData(db, space) {
   const stmts = [];
-  for (const t of ["transactions", "categories", "accounts", "reminders", "budgets", "pots"]) {
+  for (const t of ["transactions", "categories", "accounts", "reminders", "budgets", "pots", "plan_lines", "yearly_expenses"]) {
     const ids = (await db.all(`SELECT id FROM ${t} WHERE deleted = 0 AND space_id = ?`, [space])).map((r) => r.id);
     for (const id of ids) {
       stmts.push({ sql: "UPDATE meta SET value = value + 1 WHERE key = 'seq'", params: [] });
       const blank = {
         transactions: ", amount_minor = 0, category_id = NULL, account_id = NULL, pot_id = NULL, merchant = NULL, note = NULL, card = NULL, raw_amount = NULL",
-        accounts: ", name = '', card = NULL",
+        accounts: ", name = '', card = NULL, owner = NULL, note = NULL, balances = NULL, payment_minor = NULL, extra_minor = NULL",
         categories: ", key = NULL, name = NULL",
         reminders: ", name = '', amount_minor = NULL, note = NULL",
         budgets: ", name = '', category_ids = '[]'",
         pots: ", name = '', goal_minor = NULL",
+        plan_lines: ", name = '', amount_minor = 0, owner = NULL, note = NULL, category_ids = NULL",
+        yearly_expenses: ", name = '', amount_minor = 1, owner = NULL, note = NULL, category_ids = NULL",
       }[t];
       stmts.push({
         sql: `UPDATE ${t} SET deleted = 1, updated_at = ?, seq = (SELECT value FROM meta WHERE key = 'seq')${blank} WHERE space_id = ? AND id = ?`,

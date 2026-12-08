@@ -17,6 +17,7 @@ struct SettingsView: View {
     @Query(filter: #Predicate<BudgetItem> { $0.deleted == false }) private var budgets: [BudgetItem]
     @Query(filter: #Predicate<PotItem> { $0.deleted == false }) private var pots: [PotItem]
     @Query(filter: #Predicate<ReminderItem> { $0.deleted == false }) private var reminders: [ReminderItem]
+    @Query(filter: #Predicate<YearlyItem> { $0.deleted == false }) private var yearly: [YearlyItem]
 
     private var current: String { Spaces.valid(space) }
     private var categories: [CategoryItem] { allCategories.inSpace(current) }
@@ -66,6 +67,11 @@ struct SettingsView: View {
                     value: "\(pots.inSpace(current).count)") { PotsView() }
                 row("reminders.title", "bell.fill", [Color(hex: 0xFFB547), Color(hex: 0xFF7A45)],
                     value: "\(reminders.inSpace(current).count)") { RemindersView() }
+                row("yearly.title", "calendar", [Color(hex: 0x22C58B), Color(hex: 0x0EA5A4)],
+                    value: "\(yearly.inSpace(current).count)") { YearlyView() }
+                row("plan.title", "list.bullet", [Color(hex: 0xFF8A4C), Color(hex: 0xFF5F6D)], value: "") {
+                    PlanView(month: MoneyTools.month(Date()))
+                }
             }
             Section("settings.capture") {
                 row("settings.captureRow", "bolt.fill", [Color(hex: 0xFF5F6D), Color(hex: 0xFF4F6D)],
@@ -276,10 +282,11 @@ struct CardsView: View {
             Section {
                 ForEach(accounts) { a in
                     HStack(spacing: 12) {
-                        IconTile(systemName: "creditcard.fill", colors: [Color(hex: 0x4C8DFF), Color(hex: 0x6A5CFF)], size: 32)
+                        IconTile(systemName: a.kind == "loan" ? "house.fill" : "creditcard.fill", colors: [Color(hex: 0x4C8DFF), Color(hex: 0x6A5CFF)], size: 32)
                         VStack(alignment: .leading) {
                             Text(verbatim: a.name)
-                            if let card = a.card { Text(verbatim: card).font(.caption).foregroundStyle(.secondary) }
+                            let sub = AccountText.subtitle(a)
+                            if !sub.isEmpty { Text(verbatim: sub).font(.caption).foregroundStyle(.secondary) }
                         }
                         Spacer()
                         if sync.spaces.count > 1 {
@@ -314,8 +321,9 @@ struct CardsView: View {
     }
 }
 
-/// New or existing account: its name and the card name Wallet reports, which assigns Apple Pay
-/// payments to it.
+/// New or existing account, card, cash or loan (docs/design/plan-accounts-debts.md): name, whose it
+/// is, its balance from the statement, the card's cut-off and due days, or the loan's rate and
+/// payment with its projection. The Wallet card name assigns Apple Pay payments to it.
 struct AccountForm: View {
     let account: AccountItem?
     @Environment(\.modelContext) private var context
@@ -323,23 +331,135 @@ struct AccountForm: View {
     @EnvironmentObject private var sync: SyncService
     @State private var name: String
     @State private var card: String
+    @State private var kind: String
+    @State private var owner: String
+    @State private var note: String
+    @State private var crc: String
+    @State private var usd: String
+    @State private var hasBalanceDate: Bool
+    @State private var balanceDate: Date
+    @State private var closingDay: Int
+    @State private var dueDay: Int
+    @State private var loanCurrency: String
+    @State private var rate: String
+    @State private var payment: String
+    @State private var extra: String
+    @State private var lump = ""
     @State private var confirmDelete = false
+
+    static let kinds = ["account", "card", "cash", "loan"]
 
     init(account: AccountItem? = nil) {
         self.account = account
         _name = State(initialValue: account?.name ?? "")
         _card = State(initialValue: account?.card ?? "")
+        _kind = State(initialValue: account?.kind ?? "card")
+        _owner = State(initialValue: account?.owner ?? "")
+        _note = State(initialValue: account?.note ?? "")
+        let b = account?.balances ?? [:]
+        _crc = State(initialValue: b["CRC"].map { Formatting.editable($0, "CRC") } ?? "")
+        _usd = State(initialValue: b["USD"].map { Formatting.editable($0, "USD") } ?? "")
+        _hasBalanceDate = State(initialValue: account?.balanceOn != nil)
+        _balanceDate = State(initialValue: account?.balanceOn.flatMap { ISODate.day(from: $0) } ?? Date())
+        _closingDay = State(initialValue: account?.closingDay ?? 0)
+        _dueDay = State(initialValue: account?.dueDay ?? 0)
+        let cur = account?.currency ?? "CRC"
+        _loanCurrency = State(initialValue: cur)
+        _rate = State(initialValue: account?.rateBp.map { (Double($0) / 100).formatted(.number.precision(.fractionLength(0...2)).grouping(.never)) } ?? "")
+        _payment = State(initialValue: account?.paymentMinor.map { Formatting.editable($0, cur) } ?? "")
+        _extra = State(initialValue: account?.extraMinor.map { Formatting.editable($0, cur) } ?? "")
     }
 
     private var cleanName: String { name.trimmingCharacters(in: .whitespacesAndNewlines) }
+    private func blank(_ text: String) -> Bool { text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+    private func amount(_ text: String, _ cur: String) -> Int64? { blank(text) ? nil : planAmount(text, cur) }
+
+    /// The yearly rate in basis points (8,14 → 814), or nil.
+    private var rateBp: Int? {
+        let t = rate.trimmingCharacters(in: .whitespacesAndNewlines).replacingOccurrences(of: ",", with: ".")
+        guard let v = Double(t), v >= 0, v <= 100 else { return nil }
+        return Int((v * 100).rounded())
+    }
+
+    private var missing: LocalizedStringKey? {
+        if cleanName.isEmpty { return "accounts.needName" }
+        if (!blank(crc) && amount(crc, "CRC") == nil) || (!blank(usd) && amount(usd, "USD") == nil) { return "form.invalidAmount" }
+        if kind == "loan" {
+            if rateBp == nil { return "loans.badRate" }
+            if (!blank(payment) && amount(payment, loanCurrency) == nil) || (!blank(extra) && amount(extra, loanCurrency) == nil) { return "form.invalidAmount" }
+        }
+        return nil
+    }
+
+    private var balances: [String: Int64] {
+        var b: [String: Int64] = [:]
+        if let c = amount(crc, "CRC") { b["CRC"] = c }
+        if let u = amount(usd, "USD") { b["USD"] = u }
+        return b
+    }
+
+    /// The loan as it would be saved, for the projection.
+    private var draft: AccountDTO {
+        let bal = balances[loanCurrency].map { [loanCurrency: $0] }
+        return AccountDTO(id: account?.id ?? "draft", name: cleanName, updated_at: 0, currency: loanCurrency, balances: bal,
+                          balance_on: hasBalanceDate ? ISODate.day(balanceDate) : nil, rate_bp: rateBp,
+                          payment_minor: amount(payment, loanCurrency), extra_minor: amount(extra, loanCurrency))
+    }
 
     var body: some View {
         Form {
             Section {
                 TextField("accounts.name", text: $name)
-                TextField("accounts.card", text: $card).autocorrectionDisabled()
+                Picker("accounts.kind", selection: $kind) {
+                    ForEach(AccountForm.kinds, id: \.self) { k in Text(verbatim: L("accounts.kinds." + k)).tag(k) }
+                }
+                TextField("accounts.owner", text: $owner)
+                TextField("accounts.note", text: $note)
             } footer: {
-                if cleanName.isEmpty { Text("accounts.needName").foregroundStyle(Theme.warn) } else { Text("accounts.addHint") }
+                if let missing { Text(missing).foregroundStyle(Theme.warn) }
+            }
+            Section {
+                HStack {
+                    TextField("accounts.balanceCRC", text: $crc).keyboardType(.decimalPad)
+                    Text(verbatim: "CRC").foregroundStyle(.secondary)
+                }
+                HStack {
+                    TextField("accounts.balanceUSD", text: $usd).keyboardType(.decimalPad)
+                    Text(verbatim: "USD").foregroundStyle(.secondary)
+                }
+                Toggle("accounts.balanceOn", isOn: $hasBalanceDate)
+                if hasBalanceDate { DatePicker("accounts.balanceOn", selection: $balanceDate, displayedComponents: .date) }
+            } header: {
+                Text("accounts.balance")
+            } footer: {
+                Text("accounts.balanceHint")
+            }
+            if kind == "card" {
+                Section {
+                    dayPicker("accounts.closingDay", $closingDay)
+                    dayPicker("accounts.dueDay", $dueDay)
+                } footer: {
+                    Text("accounts.cycleHint")
+                }
+            }
+            if kind == "loan" {
+                Section {
+                    CurrencyPicker(currency: $loanCurrency)
+                    TextField("accounts.rate", text: $rate).keyboardType(.decimalPad)
+                    TextField("accounts.payment", text: $payment).keyboardType(.decimalPad)
+                    TextField("accounts.extra", text: $extra).keyboardType(.decimalPad)
+                    TextField("loans.lump", text: $lump).keyboardType(.decimalPad)
+                }
+                Section {
+                    LoanSummary(projection: PlanTools.loan(draft, lump: amount(lump, loanCurrency) ?? 0))
+                }
+            }
+            if kind != "loan" {
+                Section {
+                    TextField("accounts.card", text: $card).autocorrectionDisabled()
+                } footer: {
+                    Text("accounts.addHint")
+                }
             }
             if account != nil {
                 Section {
@@ -349,9 +469,10 @@ struct AccountForm: View {
         }
         .navigationTitle(account == nil ? "accounts.add" : "accounts.edit")
         .navigationBarTitleDisplayMode(.inline)
+        .keyboardDoneButton()
         .toolbar {
             ToolbarItem(placement: .cancellationAction) { Button("app.cancel") { dismiss() } }
-            ToolbarItem(placement: .confirmationAction) { Button("form.save", action: save).disabled(cleanName.isEmpty) }
+            ToolbarItem(placement: .confirmationAction) { Button("form.save", action: save).disabled(missing != nil) }
         }
         .confirmationDialog("accounts.confirmDelete", isPresented: $confirmDelete, titleVisibility: .visible) {
             Button("form.delete", role: .destructive) {
@@ -362,19 +483,43 @@ struct AccountForm: View {
         }
     }
 
+    /// Day 1 to 31, or none (0).
+    private func dayPicker(_ title: LocalizedStringKey, _ value: Binding<Int>) -> some View {
+        Picker(title, selection: value) {
+            Text("accounts.noDay").tag(0)
+            ForEach(1...31, id: \.self) { d in Text(verbatim: "\(d)").tag(d) }
+        }
+    }
+
     private func save() {
-        guard !cleanName.isEmpty else { return }
+        guard missing == nil else { return }
         let n = String(cleanName.prefix(100))
         let c = card.trimmingCharacters(in: .whitespacesAndNewlines)
-        let cardValue = c.isEmpty ? nil : String(c.prefix(100))
-        if let a = account {
+        let cardValue = kind == "loan" || c.isEmpty ? nil : String(c.prefix(100))
+        let a: AccountItem
+        if let account {
+            a = account
             a.name = n
             a.card = cardValue
-            a.touch()
         } else {
-            context.insert(AccountItem(AccountDTO(id: UUID().uuidString, name: n, card: cardValue, updated_at: SyncRules.now(),
-                                                  space_id: Spaces.wire(Spaces.current)), dirty: true))
+            a = AccountItem(AccountDTO(id: UUID().uuidString, name: n, card: cardValue, updated_at: SyncRules.now(),
+                                       space_id: Spaces.wire(Spaces.current)), dirty: true)
+            context.insert(a)
         }
+        let o = owner.trimmingCharacters(in: .whitespacesAndNewlines)
+        let t = note.trimmingCharacters(in: .whitespacesAndNewlines)
+        a.kind = kind
+        a.owner = o.isEmpty ? nil : String(o.prefix(60))
+        a.note = t.isEmpty ? nil : String(t.prefix(500))
+        a.balances = balances
+        a.balanceOn = hasBalanceDate ? ISODate.day(balanceDate) : nil
+        a.closingDay = kind == "card" && closingDay > 0 ? closingDay : nil
+        a.dueDay = kind == "card" && dueDay > 0 ? dueDay : nil
+        a.currency = kind == "loan" ? loanCurrency : nil
+        a.rateBp = kind == "loan" ? rateBp : nil
+        a.paymentMinor = kind == "loan" ? amount(payment, loanCurrency) : nil
+        a.extraMinor = kind == "loan" ? amount(extra, loanCurrency) : nil
+        a.touch()
         finish()
     }
 
@@ -601,3 +746,36 @@ struct WebCodeView: View {
     }
 }
 
+enum AccountText {
+    /// "Tarjeta de crédito · Gabo · ₡450 662,71 + USD 584,63 al 30 nov · BAC Visa"
+    static func subtitle(_ a: AccountItem) -> String {
+        let bal = PlanText.amounts(a.balances)
+        let balance: String? = bal.isEmpty ? nil
+            : a.balanceOn.flatMap { ISODate.day(from: $0) }.map { String(localized: "accounts.asOf \(bal) \(Formatting.day($0))") } ?? bal
+        return [PlanText.kind(a.kind), a.owner, balance, a.card].compactMap { $0 }.joined(separator: " · ")
+    }
+}
+
+/// What a loan's projection says: payoff, interest left and what the extra payment saves.
+struct LoanSummary: View {
+    let projection: PlanTools.LoanProjection?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            if let p = projection, !p.never {
+                Text(verbatim: PlanText.loan(p)).font(.body.weight(.semibold))
+                if let interest = p.interest {
+                    Text("loans.interest \(Formatting.money(interest, p.currency))").font(.caption).foregroundStyle(.secondary)
+                }
+                if let months = p.savedMonths, months > 0, let saved = p.savedInterest {
+                    Text("loans.saves \(months) \(Formatting.money(saved, p.currency))").font(.caption.weight(.semibold)).foregroundStyle(Theme.earn)
+                }
+                Text("loans.estimate").font(.caption2).foregroundStyle(.secondary)
+            } else if projection?.never == true {
+                Text("loans.never").font(.body.weight(.semibold)).foregroundStyle(Theme.spend)
+            } else {
+                Text("loans.needData").foregroundStyle(.secondary)
+            }
+        }
+    }
+}

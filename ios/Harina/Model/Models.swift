@@ -132,19 +132,48 @@ final class AccountItem {
     var dirty: Bool
     /// The card's space: its Apple Pay payments land there.
     var space: String = ""
+    // Real accounts, card cycles and loans (docs/design/plan-accounts-debts.md).
+    var kind: String?
+    var owner: String?
+    var note: String?
+    var currency: String?
+    /// JSON map currency to minor units, as the server stores it.
+    var balancesJSON: String?
+    var balanceOn: String?
+    var closingDay: Int?
+    var dueDay: Int?
+    var rateBp: Int?
+    var paymentMinor: Int64?
+    var extraMinor: Int64?
 
     init(_ dto: AccountDTO, dirty: Bool) {
         space = Spaces.local(dto.space_id)
         id = dto.id; name = dto.name; card = dto.card; updatedAt = dto.updated_at
         deleted = (dto.deleted ?? 0) != 0; self.dirty = dirty
+        kind = dto.kind; owner = dto.owner; note = dto.note; currency = dto.currency; balancesJSON = dto.balances
+        balanceOn = dto.balance_on; closingDay = dto.closing_day; dueDay = dto.due_day; rateBp = dto.rate_bp
+        paymentMinor = dto.payment_minor; extraMinor = dto.extra_minor
     }
 
     func update(from dto: AccountDTO) {
         space = Spaces.local(dto.space_id)
         name = dto.name; card = dto.card; updatedAt = dto.updated_at; deleted = (dto.deleted ?? 0) != 0; dirty = false
+        kind = dto.kind; owner = dto.owner; note = dto.note; currency = dto.currency; balancesJSON = dto.balances
+        balanceOn = dto.balance_on; closingDay = dto.closing_day; dueDay = dto.due_day; rateBp = dto.rate_bp
+        paymentMinor = dto.payment_minor; extraMinor = dto.extra_minor
     }
 
-    var dto: AccountDTO { AccountDTO(id: id, name: name, card: card, updated_at: updatedAt, deleted: deleted ? 1 : 0, space_id: Spaces.wire(space)) }
+    var dto: AccountDTO {
+        var d = AccountDTO(id: id, name: name, card: card, updated_at: updatedAt, deleted: deleted ? 1 : 0, space_id: Spaces.wire(space),
+                           kind: kind, owner: owner, note: note, currency: currency, balance_on: balanceOn, closing_day: closingDay,
+                           due_day: dueDay, rate_bp: rateBp, payment_minor: paymentMinor, extra_minor: extraMinor)
+        d.balances = balancesJSON
+        return d
+    }
+    var balances: [String: Int64] {
+        get { AccountDTO.balances(balancesJSON) }
+        set { balancesJSON = AccountDTO.balancesJSON(newValue) }
+    }
     func touch() { updatedAt = max(SyncRules.now(), updatedAt + 1); dirty = true }
 }
 
@@ -231,19 +260,107 @@ final class PotItem {
     var updatedAt: Int64
     var deleted: Bool
     var dirty: Bool
+    /// The account where the money is; only shown.
+    var accountId: String?
 
     init(_ dto: PotDTO, dirty: Bool) {
         space = Spaces.local(dto.space_id); uid = Spaces.uid(Spaces.local(dto.space_id), dto.id); id = dto.id
-        name = dto.name; currency = dto.currency; goalMinor = dto.goal_minor; goalDate = dto.goal_date
+        name = dto.name; currency = dto.currency; goalMinor = dto.goal_minor; goalDate = dto.goal_date; accountId = dto.account_id
         updatedAt = dto.updated_at; deleted = (dto.deleted ?? 0) != 0; self.dirty = dirty
     }
     func update(from dto: PotDTO) {
-        name = dto.name; currency = dto.currency; goalMinor = dto.goal_minor; goalDate = dto.goal_date
+        name = dto.name; currency = dto.currency; goalMinor = dto.goal_minor; goalDate = dto.goal_date; accountId = dto.account_id
         updatedAt = dto.updated_at; deleted = (dto.deleted ?? 0) != 0; dirty = false
     }
     var dto: PotDTO {
         PotDTO(id: id, name: name, currency: currency, goal_minor: goalMinor, goal_date: goalDate,
-               updated_at: updatedAt, deleted: deleted ? 1 : 0, space_id: Spaces.wire(space))
+               updated_at: updatedAt, deleted: deleted ? 1 : 0, space_id: Spaces.wire(space), account_id: accountId)
+    }
+    func touch() { updatedAt = max(SyncRules.now(), updatedAt + 1); dirty = true }
+}
+
+// MARK: - Monthly plan and yearly expenses (docs/design/plan-accounts-debts.md)
+
+@Model
+final class PlanLineItem {
+    @Attribute(.unique) var uid: String
+    var id: String
+    var space: String = ""
+    var month: String
+    var kind: String
+    var name: String
+    var amountMinor: Int64
+    var currency: String
+    var priority: Int?
+    var owner: String?
+    var categoryIdsJSON: String?
+    var done: Bool
+    var note: String?
+    var updatedAt: Int64
+    var deleted: Bool
+    var dirty: Bool
+
+    init(_ dto: PlanLineDTO, dirty: Bool) {
+        space = Spaces.local(dto.space_id); uid = Spaces.uid(Spaces.local(dto.space_id), dto.id); id = dto.id
+        month = dto.month; kind = dto.kind; name = dto.name; amountMinor = dto.amount_minor; currency = dto.currency
+        priority = dto.priority; owner = dto.owner; categoryIdsJSON = dto.category_ids; done = dto.isDone; note = dto.note
+        updatedAt = dto.updated_at; deleted = (dto.deleted ?? 0) != 0; self.dirty = dirty
+    }
+    func update(from dto: PlanLineDTO) {
+        month = dto.month; kind = dto.kind; name = dto.name; amountMinor = dto.amount_minor; currency = dto.currency
+        priority = dto.priority; owner = dto.owner; categoryIdsJSON = dto.category_ids; done = dto.isDone; note = dto.note
+        updatedAt = dto.updated_at; deleted = (dto.deleted ?? 0) != 0; dirty = false
+    }
+    var dto: PlanLineDTO {
+        var d = PlanLineDTO(id: id, month: month, kind: kind, name: name, amount_minor: amountMinor, currency: currency, priority: priority,
+                            owner: owner, done: done, note: note, updated_at: updatedAt, deleted: deleted ? 1 : 0, space_id: Spaces.wire(space))
+        d.category_ids = categoryIdsJSON
+        return d
+    }
+    var categoryIds: [String] {
+        get { IdList.ids(categoryIdsJSON) }
+        set { categoryIdsJSON = IdList.json(newValue) }
+    }
+    func touch() { updatedAt = max(SyncRules.now(), updatedAt + 1); dirty = true }
+}
+
+@Model
+final class YearlyItem {
+    @Attribute(.unique) var uid: String
+    var id: String
+    var space: String = ""
+    var name: String
+    var amountMinor: Int64
+    var currency: String
+    var monthOfYear: Int
+    var owner: String?
+    var categoryIdsJSON: String?
+    var paidYear: Int?
+    var note: String?
+    var updatedAt: Int64
+    var deleted: Bool
+    var dirty: Bool
+
+    init(_ dto: YearlyExpenseDTO, dirty: Bool) {
+        space = Spaces.local(dto.space_id); uid = Spaces.uid(Spaces.local(dto.space_id), dto.id); id = dto.id
+        name = dto.name; amountMinor = dto.amount_minor; currency = dto.currency; monthOfYear = dto.month_of_year; owner = dto.owner
+        categoryIdsJSON = dto.category_ids; paidYear = dto.paid_year; note = dto.note
+        updatedAt = dto.updated_at; deleted = (dto.deleted ?? 0) != 0; self.dirty = dirty
+    }
+    func update(from dto: YearlyExpenseDTO) {
+        name = dto.name; amountMinor = dto.amount_minor; currency = dto.currency; monthOfYear = dto.month_of_year; owner = dto.owner
+        categoryIdsJSON = dto.category_ids; paidYear = dto.paid_year; note = dto.note
+        updatedAt = dto.updated_at; deleted = (dto.deleted ?? 0) != 0; dirty = false
+    }
+    var dto: YearlyExpenseDTO {
+        var d = YearlyExpenseDTO(id: id, name: name, amount_minor: amountMinor, currency: currency, month_of_year: monthOfYear, owner: owner,
+                                 paid_year: paidYear, note: note, updated_at: updatedAt, deleted: deleted ? 1 : 0, space_id: Spaces.wire(space))
+        d.category_ids = categoryIdsJSON
+        return d
+    }
+    var categoryIds: [String] {
+        get { IdList.ids(categoryIdsJSON) }
+        set { categoryIdsJSON = IdList.json(newValue) }
     }
     func touch() { updatedAt = max(SyncRules.now(), updatedAt + 1); dirty = true }
 }
@@ -255,7 +372,7 @@ enum Store {
             // Spaces changed the category key (ADR-0006): a new store file; test data was discarded.
             let url = URL.applicationSupportDirectory.appending(path: "harina-spaces.store")
             return try ModelContainer(for: Movement.self, CategoryItem.self, AccountItem.self,
-                                      ReminderItem.self, BudgetItem.self, PotItem.self,
+                                      ReminderItem.self, BudgetItem.self, PotItem.self, PlanLineItem.self, YearlyItem.self,
                                       configurations: ModelConfiguration(url: url))
         } catch {
             fatalError("SwiftData store failed to open: \(error)")
@@ -372,4 +489,9 @@ extension Array where Element == BudgetItem {
 extension Array where Element == PotItem {
     func inSpace(_ space: String) -> [PotItem] { filter { $0.space == space } }
 }
-
+extension Array where Element == PlanLineItem {
+    func inSpace(_ space: String) -> [PlanLineItem] { filter { $0.space == space } }
+}
+extension Array where Element == YearlyItem {
+    func inSpace(_ space: String) -> [YearlyItem] { filter { $0.space == space } }
+}

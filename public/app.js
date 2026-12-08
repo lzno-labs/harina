@@ -3,7 +3,7 @@ import { applyI18n, loadLocale, region, t } from "./i18n.js";
 import { formatMoney, minorToInput, parseAmount } from "./money.js";
 import { createPasskey, getPasskey, supported } from "./webauthn.js";
 import qrcode from "./vendor/qrcode-generator-2.0.4.js";
-import { budgetStatus, calibrate, decide, detectRecurring, liveStats, merchantKey, potBalance, projectMonth, reminderStatus, trainCategoryModel } from "./insights.js";
+import { budgetStatus, calibrate, cardCycle, copyPlan, decide, detectRecurring, liveStats, loanProjection, merchantKey, planStatus, potBalance, projectMonth, reminderStatus, trainCategoryModel, yearlySetAside, yearlyStatus } from "./insights.js";
 
 const CURRENCIES = ["CRC", "USD"];
 const state = {
@@ -18,10 +18,12 @@ const state = {
   back: "#/",
   devices: [],
   // Every row of every space the person is in, keyed by "space:id" (docs/design/people-and-spaces.md).
-  all: { accounts: new Map(), categories: new Map(), transactions: new Map(), reminders: new Map(), budgets: new Map(), pots: new Map() },
+  all: { accounts: new Map(), categories: new Map(), transactions: new Map(), reminders: new Map(), budgets: new Map(), pots: new Map(), plan_lines: new Map(), yearly_expenses: new Map() },
   reminders: new Map(),
   budgets: new Map(),
   pots: new Map(),
+  plan_lines: new Map(),
+  yearly_expenses: new Map(),
   prefill: null,
   spaces: [],
   space: null,
@@ -430,7 +432,7 @@ function markNav() {
 
 function render(...content) {
   const hash = location.hash || "#/";
-  const spaceless = hash.startsWith("#/ajustes") && !/^#\/ajustes\/(categorias|tarjetas|automatica|sobres|ahorros|recordatorios)$/.test(hash);
+  const spaceless = hash.startsWith("#/ajustes") && !/^#\/ajustes\/(categorias|tarjetas|automatica|sobres|ahorros|recordatorios|anuales)$/.test(hash);
   main.replaceChildren(h("div", { class: "fade-in" }, spaceless ? null : spaceSwitcher(), ...content));
   markNav();
   window.scrollTo(0, 0);
@@ -739,7 +741,7 @@ function viewMonth() {
         h("button", { class: "icon-btn", "aria-label": t("month.next"), onclick: () => ((state.month = shiftMonth(state.month, 1)), viewMonth()) }, icon("right")),
       ),
     ),
-    h("div", { class: "grid dash" }, startCard(), nudgeCard(cur), h("div", { class: "grid" }, hero, inbox, remindersCard(), chart), h("div", { class: "grid" }, budgetsCard(cur), fixedCard(cur), potsCard(), catCard), recentCard),
+    h("div", { class: "grid dash" }, startCard(), nudgeCard(cur), h("div", { class: "grid" }, hero, inbox, remindersCard(), planCard(cur), chart), h("div", { class: "grid" }, budgetsCard(cur), fixedCard(cur), potsCard(), debtsCard(), catCard), recentCard),
   );
 }
 
@@ -952,11 +954,12 @@ function remindersCard() {
   const due = live(state.reminders)
     .map((r) => ({ r, st: reminderStatus(r) }))
     .filter(({ st }) => st.status !== "paid" && st.days <= 7)
-    .sort((a, b) => a.st.days - b.st.days);
-  if (!due.length) return null;
+    .map(({ r, st }) => ({ days: st.days, el: reminderRow(r, st) }));
+  const all = [...due, ...upcomingExtras()].sort((a, b) => a.days - b.days);
+  if (!all.length) return null;
   return h("section", { class: "card" },
     h("div", { class: "card-head" }, h("h2", { text: t("reminders.upcoming") }), h("a", { href: "#/ajustes/recordatorios", text: t("month.seeAll") })),
-    due.map(({ r, st }) => reminderRow(r, st)));
+    all.map((x) => x.el));
 }
 
 function reminderRow(r, st = reminderStatus(r)) {
@@ -1782,6 +1785,9 @@ function editPot(p, onchange) {
   const cur = curSelect(p?.currency ?? (state.currency || "CRC"), used);
   const goal = h("input", { class: "input", inputmode: "decimal", value: p?.goal_minor ? minorToInput(p.goal_minor, p.currency, region) : "", placeholder: t("pots.goalOptional"), "aria-label": t("pots.goalOptional") });
   const goalDate = h("input", { class: "input", type: "date", value: p?.goal_date ?? "", "aria-label": t("pots.goalDate") });
+  const account = h("select", { class: "input", "aria-label": t("pots.account") },
+    h("option", { value: "", text: t("pots.noAccount") }),
+    live(state.accounts).filter((a) => a.kind !== "loan").map((a) => h("option", { value: a.id, selected: a.id === p?.account_id, text: a.name })));
   formSheet({
     title: t(p ? "pots.edit" : "pots.new"),
     fields: [
@@ -1789,12 +1795,13 @@ function editPot(p, onchange) {
       field(t("form.currency"), cur, used ? h("small", { class: "muted", text: t("pots.currencyLocked") }) : null),
       field(t("pots.goalOptional"), goal),
       field(t("pots.goalDate"), goalDate),
+      field(t("pots.account"), account, h("small", { class: "muted", text: t("pots.accountHint") })),
     ],
     onSave: async () => {
       if (!name.value.trim()) return missing("pots.needName", name);
       const goalMinor = goal.value.trim() ? parseAmount(goal.value, cur.value) : null;
       if (goal.value.trim() && !goalMinor) return missing("pots.badGoal", goal);
-      await save("pots", { ...(p ?? { id: crypto.randomUUID() }), name: name.value.trim(), currency: cur.value, goal_minor: goalMinor, goal_date: goalDate.value || null, deleted: false });
+      await save("pots", { ...(p ?? { id: crypto.randomUUID() }), name: name.value.trim(), currency: cur.value, goal_minor: goalMinor, goal_date: goalDate.value || null, account_id: account.value || null, deleted: false });
       onchange();
     },
     onDelete: p ? async () => (await save("pots", { ...p, deleted: true }), onchange()) : null,
@@ -1852,23 +1859,6 @@ function editReminder(r, onchange) {
   });
 }
 
-/** New or existing account: its name and the card name Wallet reports. */
-function editAccount(a, onchange) {
-  const name = h("input", { class: "input", value: a?.name ?? "", maxlength: "100", placeholder: t("accounts.name"), "aria-label": t("accounts.name") });
-  const card = h("input", { class: "input", value: a?.card ?? "", maxlength: "100", placeholder: t("accounts.cardShort"), "aria-label": t("accounts.cardShort") });
-  formSheet({
-    title: t(a ? "accounts.edit" : "accounts.add"),
-    fields: [field(t("accounts.name"), name), field(t("accounts.cardShort"), card, h("small", { class: "muted", text: t("accounts.cardHint") }))],
-    onSave: async () => {
-      if (!name.value.trim()) return missing("accounts.needName", name);
-      await save("accounts", { ...(a ?? { id: crypto.randomUUID() }), name: name.value.trim(), card: card.value.trim() || null, deleted: false });
-      onchange();
-    },
-    onDelete: a ? async () => (await save("accounts", { ...a, deleted: true }), onchange()) : null,
-    deleteConfirm: a ? t("accounts.confirmDelete", { name: a.name }) : "",
-  });
-}
-
 function budgetsPage(rerender) {
   const txs = liveTx();
   const list = live(state.budgets);
@@ -1903,6 +1893,7 @@ function potsPage(rerender) {
         return h("div", { class: "row meter ok" },
           h("div", { class: "grow" },
             h("div", { class: "meter-head" }, h("b", { text: p.name }), h("span", { class: "num", text: money(b.balance, p.currency) })),
+            p.account_id && state.accounts.get(p.account_id) && !state.accounts.get(p.account_id).deleted ? h("small", { class: "muted", text: t("pots.inAccount", { name: state.accounts.get(p.account_id).name }) }) : null,
             b.goal ? h("div", { class: "bar" }, h("span", { pct: Math.round(b.progress * 100) })) : null,
             b.goal ? h("small", { class: "num", text: t("pots.goal", { pct: Math.round(b.progress * 100), goal: money(b.goal, p.currency) }) + (p.goal_date ? ` · ${day(p.goal_date)}` : "") }) : null,
             h("div", { class: "pot-actions" },
@@ -1926,8 +1917,381 @@ function remindersPage(rerender) {
   ];
 }
 
+// ---------- monthly plan, yearly expenses, real accounts, card cycles and debts (docs/design/plan-accounts-debts.md) ----------
+
+const PRIORITIES = [1, 2, 3, 4];
+const ids = (v) => (Array.isArray(v) ? v : v ? JSON.parse(v) : []);
+const balancesOf = (a) => (a?.balances ? (typeof a.balances === "string" ? JSON.parse(a.balances) : a.balances) : {});
+const fmtDay = (iso) => new Intl.DateTimeFormat(region, { dateStyle: "medium", timeZone: "UTC" }).format(new Date(`${iso}T00:00:00Z`));
+const amountsText = (map) => Object.entries(map ?? {}).filter(([, v]) => v).map(([c, v]) => money(v, c)).join(" + ");
+const optAmount = (input, cur) => (input.value.trim() ? parseAmount(input.value, cur) : null);
+const moneyInput = (minor, cur, label) => h("input", { class: "input", inputmode: "decimal", value: minor ? minorToInput(minor, cur, region) : "", placeholder: label, "aria-label": label });
+const textInput = (value, max, label) => h("input", { class: "input", value: value ?? "", maxlength: String(max), placeholder: label, "aria-label": label });
+const dayInput = (value, label) => h("input", { class: "input", type: "number", min: 1, max: 31, value: value ? String(value) : "", "aria-label": label });
+
+/** Category chips shared by plan lines and yearly expenses; returns the element and a getter. */
+function categoryChips(selected) {
+  const picked = new Set(selected);
+  const cats = live(state.categories).sort(byName);
+  const el = h("div", { class: "chips wrap", role: "group", "aria-label": t("plan.categories") },
+    cats.map((c) =>
+      h("button", { type: "button", class: "chip", "aria-pressed": String(picked.has(c.id)), onclick: (e) => {
+        if (picked.has(c.id)) picked.delete(c.id); else picked.add(c.id);
+        e.currentTarget.setAttribute("aria-pressed", String(picked.has(c.id)));
+      } }, tile(c, "tile xs"), categoryName(c))));
+  return { el, get: () => cats.map((c) => c.id).filter((id) => picked.has(id)).slice(0, 20) };
+}
+
+/** New or existing account, card, cash or loan, with the fields of its kind. */
+function editAccount(a, onchange) {
+  const name = textInput(a?.name, 100, t("accounts.name"));
+  const card = textInput(a?.card, 100, t("accounts.cardShort"));
+  const kind = h("select", { class: "input", "aria-label": t("accounts.kind") },
+    ["account", "card", "cash", "loan"].map((k) => h("option", { value: k, selected: k === (a?.kind ?? "card"), text: t(`accounts.kinds.${k}`) })));
+  const owner = textInput(a?.owner, 60, t("accounts.owner"));
+  const note = textInput(a?.note, 500, t("accounts.note"));
+  const bal = balancesOf(a);
+  const crc = moneyInput(bal.CRC, "CRC", t("accounts.balanceIn", { currency: "CRC" }));
+  const usd = moneyInput(bal.USD, "USD", t("accounts.balanceIn", { currency: "USD" }));
+  const balanceOn = h("input", { class: "input", type: "date", value: a?.balance_on ?? "", "aria-label": t("accounts.balanceOn") });
+  const closing = dayInput(a?.closing_day, t("accounts.closingDay"));
+  const due = dayInput(a?.due_day, t("accounts.dueDay"));
+  const loanCur = curSelect(a?.currency ?? "CRC");
+  const rate = h("input", { class: "input", inputmode: "decimal", value: a?.rate_bp !== null && a?.rate_bp !== undefined ? String(a.rate_bp / 100).replace(".", region.startsWith("es") ? "," : ".") : "", placeholder: "8,14", "aria-label": t("accounts.rate") });
+  const payment = moneyInput(a?.payment_minor, a?.currency ?? "CRC", t("accounts.payment"));
+  const extra = moneyInput(a?.extra_minor, a?.currency ?? "CRC", t("accounts.extra"));
+  const lump = moneyInput(null, a?.currency ?? "CRC", t("loans.lump"));
+  const projection = h("div", { class: "loan-box" });
+  const readLoan = () => {
+    const cur = loanCur.value;
+    const balance = optAmount(cur === "USD" ? usd : crc, cur);
+    const r = Number(rate.value.replace(",", "."));
+    return {
+      ...a,
+      currency: cur,
+      balances: balance ? { [cur]: balance } : null,
+      balance_on: balanceOn.value || null,
+      rate_bp: Number.isFinite(r) ? Math.round(r * 100) : null,
+      payment_minor: optAmount(payment, cur),
+      extra_minor: optAmount(extra, cur),
+    };
+  };
+  const showProjection = () => {
+    projection.replaceChildren(...loanLines(readLoan(), optAmount(lump, loanCur.value) ?? 0));
+  };
+  for (const input of [crc, usd, rate, payment, extra, lump, loanCur, balanceOn]) input.addEventListener("input", showProjection);
+  const groups = {
+    card: h("div", { class: "kind-fields" }, field(t("accounts.closingDay"), closing), field(t("accounts.dueDay"), due), h("small", { class: "muted", text: t("accounts.cycleHint") })),
+    loan: h("div", { class: "kind-fields" },
+      field(t("form.currency"), loanCur),
+      field(t("accounts.rate"), rate),
+      field(t("accounts.payment"), payment),
+      field(t("accounts.extra"), extra),
+      field(t("loans.lump"), lump),
+      projection),
+  };
+  const wallet = field(t("accounts.cardShort"), card, h("small", { class: "muted", text: t("accounts.cardHint") }));
+  const sync = () => {
+    wallet.hidden = kind.value === "loan";
+    groups.card.hidden = kind.value !== "card";
+    groups.loan.hidden = kind.value !== "loan";
+    if (kind.value === "loan") showProjection();
+  };
+  kind.addEventListener("change", sync);
+  sync();
+  formSheet({
+    title: t(a ? "accounts.edit" : "accounts.add"),
+    fields: [
+      field(t("accounts.name"), name),
+      field(t("accounts.kind"), kind),
+      field(t("accounts.owner"), owner),
+      field(t("accounts.note"), note),
+      field(t("accounts.balance"), ...[[crc, "CRC"], [usd, "USD"]].map(([input, code]) => h("div", { class: "inline-form" }, input, h("span", { class: "muted", text: code }))), h("small", { class: "muted", text: t("accounts.balanceHint") })),
+      field(t("accounts.balanceOn"), balanceOn),
+      groups.card,
+      groups.loan,
+      wallet,
+    ],
+    onSave: async () => {
+      if (!name.value.trim()) return missing("accounts.needName", name);
+      const c = optAmount(crc, "CRC");
+      const u = optAmount(usd, "USD");
+      if ((crc.value.trim() && c === null) || (usd.value.trim() && u === null)) return missing("form.invalidAmount", crc.value.trim() && c === null ? crc : usd);
+      const day = (input) => (input.value ? Number(input.value) : null);
+      for (const input of [closing, due]) {
+        const d = day(input);
+        if (kind.value === "card" && d !== null && (!Number.isInteger(d) || d < 1 || d > 31)) return missing("reminders.invalidDay", input);
+      }
+      const record = {
+        ...(a ?? { id: crypto.randomUUID() }),
+        name: name.value.trim(),
+        card: kind.value === "loan" ? null : card.value.trim() || null,
+        kind: kind.value,
+        owner: owner.value.trim() || null,
+        note: note.value.trim() || null,
+        balances: c || u ? { ...(c ? { CRC: c } : {}), ...(u ? { USD: u } : {}) } : null,
+        balance_on: balanceOn.value || null,
+        closing_day: kind.value === "card" ? day(closing) : null,
+        due_day: kind.value === "card" ? day(due) : null,
+        currency: null,
+        rate_bp: null,
+        payment_minor: null,
+        extra_minor: null,
+        deleted: false,
+      };
+      if (kind.value === "loan") {
+        const loan = readLoan();
+        if (loan.rate_bp === null || loan.rate_bp < 0 || loan.rate_bp > 10000) return missing("loans.badRate", rate);
+        Object.assign(record, { currency: loan.currency, rate_bp: loan.rate_bp, payment_minor: loan.payment_minor, extra_minor: loan.extra_minor });
+      }
+      await save("accounts", record);
+      onchange();
+    },
+    onDelete: a ? async () => (await save("accounts", { ...a, deleted: true }), onchange()) : null,
+    deleteConfirm: a ? t("accounts.confirmDelete", { name: a.name }) : "",
+  });
+}
+
+/** What a loan's projection says, in a few lines. */
+function loanLines(a, lump = 0) {
+  const p = loanProjection(a, { lump });
+  if (!p) return [h("small", { class: "muted", text: t("loans.needData") })];
+  if (p.never) return [h("b", { class: "warn-text", text: t("loans.never") })];
+  const out = [
+    h("b", { text: t("loans.payoff", { month: fmtMonth(p.payoff), months: p.months }) }),
+    h("small", { class: "muted num", text: t("loans.interest", { amount: money(p.interest, p.currency) }) }),
+  ];
+  if (p.savedMonths > 0) out.push(h("small", { class: "good-text num", text: t("loans.saves", { months: p.savedMonths, amount: money(p.savedInterest, p.currency) }) }));
+  out.push(h("small", { class: "muted", text: t("loans.estimate") }));
+  return out;
+}
+
+function accountSub(a) {
+  const bal = amountsText(balancesOf(a));
+  const parts = [a.kind ? t(`accounts.kinds.${a.kind}`) : null, a.owner, bal ? (a.balance_on ? t("accounts.asOf", { amount: bal, day: fmtDay(a.balance_on) }) : bal) : null, a.card].filter(Boolean);
+  return parts.join(" · ");
+}
+
+/** Card payments due within 7 days and yearly expenses within 30, for «Próximos pagos». */
+function upcomingExtras() {
+  const txs = liveTx();
+  const cards = live(state.accounts)
+    .filter((a) => a.kind === "card")
+    .map((a) => ({ a, c: cardCycle(a, txs) }))
+    .filter(({ c }) => c && c.days <= 7)
+    .map(({ a, c }) => ({ days: c.days, el: cardRow(a, c) }));
+  const yearly = live(state.yearly_expenses)
+    .map((y) => ({ y, st: yearlyStatus(y) }))
+    .filter(({ st }) => st.status === "this_month" || st.status === "late" || (st.status === "soon" && st.days <= 30))
+    .map(({ y, st }) => ({ days: st.days, el: yearlyRow(y, st) }));
+  return [...cards, ...yearly];
+}
+
+function cardRow(a, c) {
+  const when = c.status === "today" ? t("reminders.today") : c.days === 1 ? t("reminders.tomorrow") : t("reminders.inDays", { days: c.days });
+  const amount = c.statement ? amountsText(c.statement) : amountsText(c.spent);
+  return h("div", { class: `row reminder ${c.status} tappable`, ...openOnClick(() => editAccount(a, router)) },
+    h("span", { class: "tile sm", bg: "linear-gradient(135deg, #4c8dff, #6a5cff)" }, icon("card")),
+    h("div", { class: "grow" },
+      h("b", { text: t("cards.pay", { name: a.name }) }),
+      h("span", { class: "num", text: [when, amount ? t(c.statement ? "cards.statement" : "cards.spent", { amount }) : null].filter(Boolean).join(" · ") })));
+}
+
+function yearlyRow(y, st = yearlyStatus(y), tap = true) {
+  const when = st.status === "paid" ? t("yearly.paid") : st.status === "this_month" ? t("yearly.thisMonth") : st.status === "late" ? t("yearly.late") : t("yearly.inMonth", { month: fmtMonthName(st.due.slice(0, 7)) });
+  const tone = st.status === "late" ? "late" : st.status === "this_month" ? "today" : st.status;
+  return h("div", { class: `row reminder ${tone}${tap ? " tappable" : ""}`, ...(tap ? openOnClick(() => editYearly(y, router)) : {}) },
+    h("span", { class: "tile sm", bg: "linear-gradient(135deg, #22c58b, #0ea5a4)" }, icon("calendar")),
+    h("div", { class: "grow" }, h("b", { text: y.name }), h("span", { class: "num", text: [when, money(y.amount_minor, y.currency), y.owner].filter(Boolean).join(" · ") })));
+}
+
+function debtsCard() {
+  const loans = live(state.accounts).filter((a) => a.kind === "loan");
+  if (!loans.length) return null;
+  return h("section", { class: "card" },
+    h("div", { class: "card-head" }, h("h2", { text: t("loans.title") }), h("a", { href: "#/ajustes/tarjetas", text: t("month.seeAll") })),
+    loans.map((a) => {
+      const p = loanProjection(a);
+      const bal = balancesOf(a)[a.currency];
+      return h("div", { class: "meter ok tappable", ...openOnClick(() => editAccount(a, router)) },
+        h("div", { class: "meter-head" }, h("b", { text: a.name }), h("span", { class: "num", text: bal ? money(bal, a.currency) : "" })),
+        h("small", { class: "num", text: !p ? t("loans.needData") : p.never ? t("loans.never") : t("loans.payoff", { month: fmtMonth(p.payoff), months: p.months }) }));
+    }));
+}
+
+/** The month's plan in the summary: planned and actual close per currency. */
+function planCard(cur) {
+  const lines = live(state.plan_lines).filter((l) => l.month === state.month);
+  const yearly = live(state.yearly_expenses);
+  if (!lines.length && !yearly.length) return null;
+  const st = planStatus(lines, yearly, liveTx(), state.month).byCurrency.find((c) => c.currency === cur);
+  if (!st) return null;
+  const ratio = st.plannedExpense ? st.actualSpent / (st.plannedExpense + st.setAside) : 0;
+  return h("section", { class: "card tappable", ...openOnClick(() => (location.hash = "#/plan")) },
+    h("div", { class: "card-head" }, h("h2", { text: t("plan.titleMonth", { month: fmtMonthName(state.month) }) }), h("a", { href: "#/plan", text: t("month.seeAll") })),
+    h("div", { class: `meter ${ratio >= 1 ? "over" : ratio >= 0.8 ? "warn" : "ok"}` },
+      h("div", { class: "meter-head" }, h("b", { text: t("plan.spentOfPlanned") }), h("span", { class: "num", text: `${money(st.actualSpent, cur)} / ${money(st.plannedExpense + st.setAside, cur)}` })),
+      h("div", { class: "bar" }, h("span", { pct: Math.min(100, Math.round(ratio * 100)) }))),
+    h("div", { class: "plan-close" },
+      h("div", {}, h("span", { text: t("plan.plannedClose") }), h("b", { class: "num", text: money(st.plannedClose, cur) })),
+      h("div", {}, h("span", { text: t("plan.actualClose") }), h("b", { class: "num", text: money(st.actualClose, cur) }))));
+}
+
+/** #/plan: the month's lines by income and priority, the yearly set-aside and the close. */
+function viewPlan() {
+  const month = state.month;
+  const all = live(state.plan_lines);
+  const lines = all.filter((l) => l.month === month);
+  const yearly = live(state.yearly_expenses);
+  const st = planStatus(lines, yearly, liveTx(), month);
+  const rerender = () => viewPlan();
+  const lineRow = (l) => {
+    const actual = st.actual[l.id];
+    const check = h("input", { type: "checkbox", checked: Boolean(l.done), "aria-label": t("plan.done"), onchange: (e) => guarded(async () => (await save("plan_lines", { ...l, category_ids: ids(l.category_ids), done: e.target.checked }), rerender())) });
+    return h("div", { class: `row plan-line${l.done ? " done" : ""}` },
+      check,
+      h("div", { class: "grow tappable", ...openOnClick(() => editPlanLine(l, rerender)) },
+        h("b", { text: l.name }),
+        h("span", { class: "num", text: [l.owner, actual !== null ? t("plan.actual", { amount: money(actual, l.currency) }) : null].filter(Boolean).join(" · ") })),
+      h("b", { class: `num${actual !== null && actual > l.amount_minor && l.kind === "expense" ? " warn-text" : ""}`, text: money(l.amount_minor, l.currency) }));
+  };
+  const section = (title, list) => (list.length ? [h("p", { class: "group-title", text: title }), h("div", { class: "group" }, list.map(lineRow))] : []);
+  const prevMonth = shiftMonth(month, -1);
+  const canCopy = !lines.length && all.some((l) => l.month === prevMonth);
+  render(
+    h("div", { class: "page-head" },
+      h("div", {}, h("p", { class: "eyebrow", text: t("plan.subtitle") }), h("h1", { text: t("plan.title") })),
+      h("div", { class: "month-switch" },
+        h("button", { class: "icon-btn", "aria-label": t("month.previous"), onclick: () => ((state.month = shiftMonth(state.month, -1)), viewPlan()) }, icon("left")),
+        h("strong", { text: fmtMonth(month) }),
+        h("button", { class: "icon-btn", "aria-label": t("month.next"), onclick: () => ((state.month = shiftMonth(state.month, 1)), viewPlan()) }, icon("right")))),
+    h("div", { class: "grid two-up" },
+      st.byCurrency.map((c) =>
+        h("section", { class: "card stat plan-stat" },
+          h("span", { text: t("plan.closeIn", { currency: c.currency }) }),
+          h("b", { class: "num", text: money(c.plannedClose, c.currency) }),
+          h("small", { class: "num", text: t("plan.closeDetail", { income: money(c.plannedIncome, c.currency), expense: money(c.plannedExpense, c.currency), aside: money(c.setAside, c.currency) }) }),
+          h("small", { class: "num", text: t("plan.actualDetail", { close: money(c.actualClose, c.currency), unplanned: money(c.unplanned, c.currency) }) })))),
+    canCopy ? h("section", { class: "card" }, h("p", { text: t("plan.emptyCopy", { month: fmtMonthName(prevMonth) }) }),
+      h("button", { class: "btn primary", onclick: () => guarded(async () => {
+        const rows = copyPlan(all, month, () => crypto.randomUUID());
+        const r = await api("/api/sync", { method: "POST", body: { changes: { plan_lines: rows.map((x) => ({ ...x, space_id: state.space, updated_at: Date.now() })) } } });
+        applyRecords(r.records);
+        rerender();
+      }) }, icon("plus"), t("plan.copy", { month: fmtMonthName(prevMonth) }))) : null,
+    !lines.length && !canCopy ? h("section", { class: "card empty" }, h("span", { class: "big-emoji", text: "🗓️" }), h("b", { text: t("plan.emptyTitle") }), t("plan.empty")) : null,
+    ...section(t("plan.income"), lines.filter((l) => l.kind === "income")),
+    ...PRIORITIES.flatMap((p) => section(t(`plan.priority.${p}`), lines.filter((l) => l.kind === "expense" && (l.priority ?? 4) === p))),
+    yearly.length ? [h("p", { class: "group-title", text: t("yearly.title") }), h("div", { class: "group" }, h("div", { class: "row" }, h("div", { class: "grow" }, h("b", { text: t("plan.setAside") }), h("span", { text: t("plan.setAsideHint") })), h("b", { class: "num", text: Object.entries(yearlySetAside(yearly)).map(([c, v]) => money(v, c)).join(" + ") })))] : null,
+    h("div", { class: "actions-row" },
+      h("button", { class: "btn primary", onclick: () => editPlanLine({ kind: "expense", month }, rerender, true) }, icon("plus"), t("plan.addExpense")),
+      h("button", { class: "btn", onclick: () => editPlanLine({ kind: "income", month }, rerender, true) }, icon("plus"), t("plan.addIncome"))),
+    h("p", { class: "eyebrow", text: t("plan.hint") }),
+  );
+}
+
+/** New or existing plan line: income or expense, amount, priority, whose, categories. */
+function editPlanLine(l, onchange, isNew = false) {
+  const name = textInput(l.name, 100, t("plan.name"));
+  const amount = moneyInput(l.amount_minor, l.currency ?? "CRC", t("form.amount"));
+  const cur = curSelect(l.currency ?? (state.currency || "CRC"));
+  const kind = h("select", { class: "input", "aria-label": t("plan.kind") }, ["expense", "income"].map((k) => h("option", { value: k, selected: k === l.kind, text: t(`form.${k}`) })));
+  const priority = h("select", { class: "input", "aria-label": t("plan.priorityLabel") }, PRIORITIES.map((p) => h("option", { value: String(p), selected: p === (l.priority ?? 1), text: t(`plan.priority.${p}`) })));
+  const owner = textInput(l.owner, 60, t("accounts.owner"));
+  const chips = categoryChips(ids(l.category_ids));
+  const priorityField = field(t("plan.priorityLabel"), priority);
+  const syncKind = () => (priorityField.hidden = kind.value !== "expense");
+  kind.addEventListener("change", syncKind);
+  syncKind();
+  formSheet({
+    title: t(isNew ? "plan.new" : "plan.edit"),
+    fields: [
+      field(t("plan.name"), name),
+      field(t("plan.kind"), kind),
+      field(t("form.amount"), h("div", { class: "inline-form" }, amount, cur)),
+      priorityField,
+      field(t("accounts.owner"), owner),
+      field(t("plan.categories"), chips.el, h("small", { class: "muted", text: t("plan.categoriesHint") })),
+    ],
+    onSave: async () => {
+      if (!name.value.trim()) return missing("plan.needName", name);
+      const minor = parseAmount(amount.value, cur.value);
+      if (minor === null) return missing("form.invalidAmount", amount);
+      await save("plan_lines", {
+        ...(isNew ? { id: crypto.randomUUID() } : l),
+        month: l.month,
+        kind: kind.value,
+        name: name.value.trim(),
+        amount_minor: minor,
+        currency: cur.value,
+        priority: kind.value === "expense" ? Number(priority.value) : null,
+        owner: owner.value.trim() || null,
+        category_ids: chips.get(),
+        done: Boolean(l.done),
+        deleted: false,
+      });
+      onchange();
+    },
+    onDelete: isNew ? null : async () => (await save("plan_lines", { ...l, category_ids: ids(l.category_ids), deleted: true }), onchange()),
+    deleteConfirm: isNew ? "" : t("plan.confirmDelete", { name: l.name }),
+  });
+}
+
+/** New or existing yearly expense; «Pagado este año» checks it off. */
+function editYearly(y, onchange) {
+  const year = new Date().getFullYear();
+  const name = textInput(y?.name, 100, t("yearly.name"));
+  const amount = moneyInput(y?.amount_minor, y?.currency ?? "CRC", t("form.amount"));
+  const cur = curSelect(y?.currency ?? (state.currency || "CRC"));
+  const month = h("select", { class: "input", "aria-label": t("yearly.month") },
+    Array.from({ length: 12 }, (_, i) => h("option", { value: String(i + 1), selected: i + 1 === (y?.month_of_year ?? new Date().getMonth() + 1), text: fmtMonthName(`${year}-${String(i + 1).padStart(2, "0")}`) })));
+  const owner = textInput(y?.owner, 60, t("accounts.owner"));
+  const chips = categoryChips(ids(y?.category_ids));
+  // «Paid» is for the nearest one: this month's, the late one or the next one.
+  const dueYear = (m) => Number(yearlyStatus({ month_of_year: m }).due.slice(0, 4));
+  const paid = h("input", { type: "checkbox", checked: Boolean(y) && (y.paid_year ?? 0) >= dueYear(y.month_of_year) });
+  formSheet({
+    title: t(y ? "yearly.edit" : "yearly.new"),
+    fields: [
+      field(t("yearly.name"), name),
+      field(t("form.amount"), h("div", { class: "inline-form" }, amount, cur)),
+      field(t("yearly.month"), month),
+      field(t("accounts.owner"), owner),
+      field(t("plan.categories"), chips.el),
+      h("label", { class: "check-row" }, paid, h("span", { text: t("yearly.paidThisYear") })),
+      h("small", { class: "muted", text: t("yearly.paidHint") }),
+    ],
+    onSave: async () => {
+      if (!name.value.trim()) return missing("yearly.needName", name);
+      const minor = parseAmount(amount.value, cur.value);
+      if (!minor) return missing("form.invalidAmount", amount);
+      const due = dueYear(Number(month.value));
+      const paidYear = paid.checked ? Math.max(due, y?.paid_year ?? 0) : (y?.paid_year ?? 0) >= due ? due - 1 : (y?.paid_year ?? null);
+      await save("yearly_expenses", { ...(y ?? { id: crypto.randomUUID() }), name: name.value.trim(), amount_minor: minor, currency: cur.value, month_of_year: Number(month.value), owner: owner.value.trim() || null, category_ids: chips.get(), paid_year: paidYear, deleted: false });
+      onchange();
+    },
+    onDelete: y ? async () => (await save("yearly_expenses", { ...y, category_ids: ids(y.category_ids), deleted: true }), onchange()) : null,
+    deleteConfirm: y ? t("yearly.confirmDelete", { name: y.name }) : "",
+  });
+}
+
+function yearlyPage(rerender) {
+  const list = live(state.yearly_expenses).map((y) => ({ y, st: yearlyStatus(y) })).sort((a, b) => a.st.days - b.st.days);
+  const aside = yearlySetAside(list.map(({ y }) => y));
+  return [
+    list.length ? h("section", { class: "card stat" }, h("span", { text: t("plan.setAside") }), h("b", { class: "num", text: Object.entries(aside).map(([c, v]) => money(v, c)).join(" + ") }), h("small", { text: t("plan.setAsideHint") })) : null,
+    h("div", { class: "group" },
+      list.length ? null : h("div", { class: "row" }, h("span", { class: "muted", text: t("yearly.empty") })),
+      list.map(({ y, st }) => h("div", { class: "row-wrap" }, yearlyRow(y, st, false), editBtn(() => editYearly(y, rerender)))),
+      h("div", { class: "row" }, h("button", { class: "btn block", onclick: () => editYearly(null, rerender) }, icon("plus"), t("yearly.create")))),
+    h("p", { class: "eyebrow", text: t("yearly.hint") }),
+  ];
+}
+
+ICONS.calendar = "M8 2v4M16 2v4M3 10h18M5 4h14a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2z";
+
 /** Settings as a short list; each area opens on its own page (#/ajustes/<area>). */
-const SETTINGS_PAGES = ["cuenta", "espacios", "categorias", "tarjetas", "automatica", "sobres", "ahorros", "recordatorios", "iphones", "conexiones", "datos"];
+const SETTINGS_PAGES = ["cuenta", "espacios", "categorias", "tarjetas", "automatica", "sobres", "ahorros", "recordatorios", "anuales", "iphones", "conexiones", "datos"];
 
 async function viewSettings(page = null) {
   const [{ devices }, { connections }] = await Promise.all([api("/api/devices"), api("/api/connections")]);
@@ -2013,9 +2377,9 @@ async function viewSettings(page = null) {
           { class: "group" },
           live(state.accounts).map((a) =>
             row(
-              iconTile("card", "#4c8dff", "#6a5cff"),
+              iconTile(a.kind === "loan" ? "home" : "card", "#4c8dff", "#6a5cff"),
               a.name,
-              a.card,
+              accountSub(a),
               state.spaces.length > 1
                 ? h(
                     "select",
@@ -2041,6 +2405,7 @@ async function viewSettings(page = null) {
   if (page === "sobres") return sub("budgets.title", budgetsPage(rerender));
   if (page === "ahorros") return sub("pots.title", potsPage(rerender));
   if (page === "recordatorios") return sub("reminders.title", remindersPage(rerender));
+  if (page === "anuales") return sub("yearly.title", yearlyPage(rerender));
   if (page === "conexiones") return sub("connections.title", connectionsGroup(connections, rerender));
   if (page === "iphones") {
     return sub("devices.title",
@@ -2141,6 +2506,8 @@ async function viewSettings(page = null) {
         link("#/ajustes/sobres", "inbox", "#a77bff", "#d061ff", t("budgets.title"), String(live(state.budgets).length)),
         link("#/ajustes/ahorros", "piggy", "#22d3ee", "#0891b2", t("pots.title"), String(live(state.pots).length)),
         link("#/ajustes/recordatorios", "bell", "#ffb547", "#ff7a45", t("reminders.title"), String(live(state.reminders).length)),
+        link("#/ajustes/anuales", "calendar", "#22c58b", "#0ea5a4", t("yearly.title"), String(live(state.yearly_expenses).length)),
+        link("#/plan", "list", "#ff8a4c", "#ff5f6d", t("plan.title"), null),
       ),
       h("p", { class: "group-title", text: t("settings.devicesAndApps") }),
       h("div", { class: "group" },
@@ -2173,6 +2540,7 @@ function router() {
   if (hash === "#/nuevo") return viewForm();
   if (hash === "#/movimientos") return viewMovements();
   if (hash === "#/fijos") return viewFixed();
+  if (hash === "#/plan") return viewPlan();
   if (hash === "#/revisar") return viewReview();
   const settings = hash.match(/^#\/ajustes(?:\/([a-z]+))?$/);
   if (settings) return guarded(() => viewSettings(SETTINGS_PAGES.includes(settings[1]) ? settings[1] : null));
