@@ -66,15 +66,22 @@ export function findAccount(accounts, value) {
   return accounts.find((a) => a.card && merchantKey(a.card) === k) ?? null;
 }
 
-/** A row by id or by name, preferring the given space when two spaces have the same name. */
-export function findRow(rows, value, space) {
+/**
+ * A row by id or by name, preferring the given space when two spaces have the same name. With
+ * `strict` (the person named the space), a name only matches in that space, so saving to «Casa»
+ * creates the row there instead of updating one with the same name in another space.
+ */
+export function findRow(rows, value, space, strict = false) {
   if (typeof value !== "string" || !value.trim()) return null;
   const byId = rows.find((r) => r.id === value);
   if (byId) return byId;
   const k = merchantKey(value);
   const same = rows.filter((r) => merchantKey(r.name ?? "") === k);
-  return same.find((r) => r.space_id === space) ?? same[0] ?? null;
+  return same.find((r) => r.space_id === space) ?? (strict ? null : (same[0] ?? null));
 }
+
+/** True when the assistant named the space a save goes to. */
+export const namedSpace = (args) => args.space !== undefined && args.space !== null && args.space !== "";
 
 /** The space a write goes to: its id or name, or the person's personal space. */
 export function findSpace(who, value) {

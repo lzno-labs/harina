@@ -6,7 +6,7 @@ import {
 } from "../public/insights.js";
 import {
   accountError, accountOut, amountOf, categoryError, categoryIds, categoryName, categoryNames, editable, findAccount, findCategory, findRow, findSpace, has, isDay,
-  isMonth, loadData, localNow, localTxs, MAX_BATCH, money, moneyMap, monthIn, newRow, result, save, saveOne, signed, spaceError, str, t, text, toolError,
+  isMonth, loadData, localNow, namedSpace, localTxs, MAX_BATCH, money, moneyMap, monthIn, newRow, result, save, saveOne, signed, spaceError, str, t, text, toolError,
 } from "./mcp-common.js";
 
 const CURRENCIES = ["CRC", "USD"];
@@ -343,7 +343,7 @@ export const MONEY_READ_TOOLS = [
  * One plan line to save: found by id, or by the same month, kind, currency and name, so saving the
  * same list twice changes nothing. Only the fields sent change.
  */
-function planLineRow(item, { cfg, month, inMonth, categories, space }) {
+function planLineRow(item, { cfg, month, inMonth, categories, space, strict }) {
   if (!item || typeof item !== "object") return fail("invalid");
   let existing = null;
   if (item.line) {
@@ -359,7 +359,7 @@ function planLineRow(item, { cfg, month, inMonth, categories, space }) {
   const key = `${kind}|${currency}|${merchantKey(name)}`;
   if (!existing) {
     const same = inMonth.filter((l) => l.kind === kind && l.currency === currency && merchantKey(l.name) === merchantKey(name));
-    existing = same.find((l) => l.space_id === space) ?? same[0] ?? null;
+    existing = same.find((l) => l.space_id === space) ?? (strict ? null : (same[0] ?? null));
   }
   if (item.remove === true) {
     if (!existing) return fail("notFoundItem");
@@ -392,16 +392,16 @@ function planLineRow(item, { cfg, month, inMonth, categories, space }) {
 /** The year a yearly expense is next due, as the app counts it for its "paid" switch. */
 const dueYear = (monthOfYear, now) => Number(yearlyStatus({ month_of_year: monthOfYear }, now).due.slice(0, 4));
 
-function yearlyRow(item, { cfg, items, categories, space, now }) {
+function yearlyRow(item, { cfg, items, categories, space, now, strict }) {
   if (!item || typeof item !== "object") return fail("invalid");
   let existing = null;
   if (item.item) {
-    existing = findRow(items, item.item, space);
+    existing = findRow(items, item.item, space, strict);
     if (!existing) return fail("notFoundItem");
   }
   const name = has(item, "name") ? text(item.name, 100) : existing?.name;
   if (!name) return fail("name");
-  existing ??= findRow(items, name, space);
+  existing ??= findRow(items, name, space, strict);
   if (item.remove === true) {
     if (!existing) return fail("notFoundItem");
     return { row: { ...editable(existing), deleted: true }, key: existing.id, removed: true };
@@ -544,7 +544,7 @@ export const MONEY_WRITE_TOOLS = [
       if (!space) return toolError(spaceError(who));
       const name = has(args, "name") ? text(args.name, 100) : existing?.name;
       if (!name) return toolError(t("mcp.errors.name"));
-      existing ??= findRow(accounts, name, space);
+      existing ??= findRow(accounts, name, space, namedSpace(args));
       if (args.remove === true) {
         if (!existing) return toolError(accountError(accounts));
         const r = await saveSingle(db, who, "accounts", { ...editable(existing), deleted: true });
@@ -631,7 +631,7 @@ export const MONEY_WRITE_TOOLS = [
       const c = await context(db, cfg, who, ["plan_lines"]);
       const inMonth = c.plan_lines.filter((l) => l.month === args.month);
       const out = await saveBatch(db, who, "plan_lines", args.lines, (item) =>
-        planLineRow(item, { cfg, month: args.month, inMonth, categories: c.categories, space }),
+        planLineRow(item, { cfg, month: args.month, inMonth, categories: c.categories, space, strict: namedSpace(args) }),
       );
       if (out.error) return toolError(out.error);
       const after = await context(db, cfg, who, ["plan_lines", "yearly_expenses"]);
@@ -682,7 +682,7 @@ export const MONEY_WRITE_TOOLS = [
       if (!space) return toolError(spaceError(who));
       const c = await context(db, cfg, who, ["yearly_expenses"]);
       const out = await saveBatch(db, who, "yearly_expenses", args.items, (item) =>
-        yearlyRow(item, { cfg, items: c.yearly_expenses, categories: c.categories, space, now: c.now }),
+        yearlyRow(item, { cfg, items: c.yearly_expenses, categories: c.categories, space, now: c.now, strict: namedSpace(args) }),
       );
       if (out.error) return toolError(out.error);
       const after = await loadData(db, who, ["yearly_expenses"]);
@@ -717,12 +717,12 @@ export const MONEY_WRITE_TOOLS = [
       const c = await context(db, cfg, who, ["budgets"]);
       let existing = null;
       if (args.budget) {
-        existing = findRow(c.budgets, args.budget, space);
+        existing = findRow(c.budgets, args.budget, space, namedSpace(args));
         if (!existing) return toolError(t("mcp.errors.notFoundItem"));
       }
       const name = has(args, "name") ? text(args.name, 100) : existing?.name;
       if (!name) return toolError(t("mcp.errors.name"));
-      existing ??= findRow(c.budgets, name, space);
+      existing ??= findRow(c.budgets, name, space, namedSpace(args));
       if (args.remove === true) {
         if (!existing) return toolError(t("mcp.errors.notFoundItem"));
         const r = await saveSingle(db, who, "budgets", { ...editable(existing), deleted: true });
@@ -776,12 +776,12 @@ export const MONEY_WRITE_TOOLS = [
       const c = await context(db, cfg, who, ["pots"]);
       let existing = null;
       if (args.pot) {
-        existing = findRow(c.pots, args.pot, space);
+        existing = findRow(c.pots, args.pot, space, namedSpace(args));
         if (!existing) return toolError(t("mcp.errors.notFoundItem"));
       }
       const name = has(args, "name") ? text(args.name, 100) : existing?.name;
       if (!name) return toolError(t("mcp.errors.name"));
-      existing ??= findRow(c.pots, name, space);
+      existing ??= findRow(c.pots, name, space, namedSpace(args));
       if (args.remove === true) {
         if (!existing) return toolError(t("mcp.errors.notFoundItem"));
         const r = await saveSingle(db, who, "pots", { ...editable(existing), deleted: true });
@@ -879,12 +879,12 @@ export const MONEY_WRITE_TOOLS = [
       const c = await context(db, cfg, who, ["reminders"]);
       let existing = null;
       if (args.reminder) {
-        existing = findRow(c.reminders, args.reminder, space);
+        existing = findRow(c.reminders, args.reminder, space, namedSpace(args));
         if (!existing) return toolError(t("mcp.errors.notFoundItem"));
       }
       const name = has(args, "name") ? text(args.name, 100) : existing?.name;
       if (!name) return toolError(t("mcp.errors.name"));
-      existing ??= findRow(c.reminders, name, space);
+      existing ??= findRow(c.reminders, name, space, namedSpace(args));
       if (args.remove === true) {
         if (!existing) return toolError(t("mcp.errors.notFoundItem"));
         const r = await saveSingle(db, who, "reminders", { ...editable(existing), deleted: true });
