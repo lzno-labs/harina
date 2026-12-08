@@ -24,7 +24,6 @@
 "month.movements" = "Movimientos";
 "month.spentIn %@" = "Gastado en %@";
 "month.income" = "Ingresos";
-"month.balance" = "Balance";
 "month.vsLess %@ %@" = "%1$@ menos que %2$@ a esta fecha";
 "month.vsMore %@ %@" = "%1$@ más que %2$@ a esta fecha";
 "month.vsNone" = "Primer mes con gastos";
@@ -50,6 +49,7 @@
 "movements.filter.expense" = "Gastos";
 "movements.filter.income" = "Ingresos";
 "movements.filter.apple_pay" = "Apple Pay";
+"movements.filter.review" = "Por revisar";
 
 "form.titleNew" = "Anotar movimiento";
 "form.titleEdit" = "Editar movimiento";
@@ -281,7 +281,7 @@
 "firstweek.offline.waiting" = "Guardado en el iPhone, esperando señal…";
 "firstweek.offline.link" = "Vincula el iPhone en Ajustes para probarlo.";
 
-"month.projection %@" = "A este ritmo cierras el mes en %@ (estimado)";
+"month.projection %@" = "A este ritmo gastas %@ este mes";
 
 "fixed.title" = "Fijos";
 "fixed.perMonth %lld" = "al mes en %lld cobros fijos";
@@ -472,7 +472,6 @@
 "pots.notFromSavings" = "No, dinero del día a día";
 "pots.hint" = "Pasar plata a una bolsa no cuenta como gasto del mes. Un gasto pagado con ahorros sí cuenta y baja el saldo de la bolsa. Toca una para editarla.";
 "reminders.title" = "Recordatorios";
-"reminders.upcoming" = "Próximos pagos";
 "reminders.paid" = "Pagado este mes";
 "reminders.late %lld" = "Atrasado %lld días";
 "reminders.today" = "Hoy";
@@ -700,12 +699,10 @@
 "loans.badRate" = "La tasa va de 0 a 100, por ejemplo 8,14.";
 "plan.title" = "Plan del mes";
 "plan.titleMonth %@" = "Plan de %@";
-"plan.spentOfPlanned" = "Gastado de lo planeado";
-"plan.plannedClose" = "Cierre planeado";
-"plan.actualClose" = "Cierre real";
-"plan.closeIn %@" = "Cierre en %@";
-"plan.closeDetail %@ %@ %@" = "Ingresos %1$@ menos gastos %2$@ menos apartado %3$@";
-"plan.actualDetail %@ %@" = "Real: %1$@ · Sin plan: %2$@";
+"plan.closeIn %@" = "Cierras el mes en %@";
+"plan.closedIn %@" = "Cerraste el mes en %@";
+"plan.plannedDetail %@ %@ %@ %@" = "Planeado %1$@: ingresos %2$@ menos gastos %3$@ menos apartado %4$@";
+"plan.soFarDetail %@ %@ %@" = "Hasta hoy: entró %1$@, gastaste %2$@, sin plan %3$@";
 "plan.done" = "Listo";
 "plan.actual %@" = "real %@";
 "plan.income" = "Ingresos";
@@ -750,3 +747,26 @@
 "alerts.cardNoAmount" = "Revisa el estado de cuenta para saber cuánto pagar.";
 "alerts.yearlyNextMonth" = "El mes que viene toca %@";
 "alerts.yearlyThisMonth" = "Este mes toca %@";
+
+/* docs/design/ux-journeys.md: the summary answers «how am I doing?», «Para hoy» and «Pagos». */
+"month.close" = "Cierras el mes en";
+"month.closed" = "Cerraste el mes en";
+"month.ofPlanned %@" = "de %@ planeados";
+"month.status.now.ok" = "Vas bien con el plan";
+"month.status.now.watch %@" = "Ojo: vas %@ por encima del plan";
+"month.status.now.over" = "A este paso cierras en rojo";
+"month.status.past.ok" = "Cerraste dentro del plan";
+"month.status.past.watch %@" = "Cerraste %@ por encima del plan";
+"month.status.past.over" = "Cerraste en rojo";
+"budgets.attention" = "Sobres por llegar al tope";
+"today.title" = "Para hoy";
+"today.nothing" = "Nada pendiente. Todo al día.";
+"today.more %lld" = "Ver %lld más en Pagos";
+"payments.title" = "Pagos";
+"payments.thisWeek" = "Por pagar esta semana";
+"payments.soon" = "Esta semana";
+"payments.later" = "Más adelante";
+"payments.paid" = "Ya pagado";
+"payments.cards" = "Tarjetas";
+"payments.empty" = "Agrega un recordatorio para lo que Harina no ve, como la luz o el agua. Las tarjetas con su corte, los gastos anuales y los cobros fijos aparecen aquí solos.";
+"payments.hint" = "Las tarjetas salen con su corte y su fecha de pago. Los fijos se cobran solos: aquí solo los ves venir.";

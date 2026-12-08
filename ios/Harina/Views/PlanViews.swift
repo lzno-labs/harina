@@ -69,57 +69,6 @@ enum PlanText {
 
 // MARK: - Summary cards
 
-/// «Plan de <mes>»: spent of planned, and the planned and actual close in the summary's currency.
-struct PlanCard: View {
-    let month: String
-    let currency: String
-    let movements: [Movement]
-    @Query(filter: #Predicate<PlanLineItem> { $0.deleted == false }) private var allLines: [PlanLineItem]
-    @Query(filter: #Predicate<YearlyItem> { $0.deleted == false }) private var allYearly: [YearlyItem]
-    @AppStorage("space") private var space = ""
-
-    var body: some View {
-        let lines = allLines.inSpace(Spaces.valid(space)).filter { $0.month == month }
-        let yearly = allYearly.inSpace(Spaces.valid(space))
-        if !lines.isEmpty || !yearly.isEmpty,
-           let st = PlanTools.plan(lines.map(\.dto), yearly: yearly.map(\.dto), movements.map(\.dto), month: month)
-            .byCurrency.first(where: { $0.currency == currency }) {
-            let planned = st.plannedExpense + st.setAside
-            let ratio = planned > 0 ? Double(st.actualSpent) / Double(planned) : 0
-            NavigationLink { PlanView(month: month) } label: {
-                VStack(alignment: .leading, spacing: 12) {
-                    HStack {
-                        Text("plan.titleMonth \(PlanText.monthName(month))").font(.headline)
-                        Spacer()
-                        Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(.tertiary)
-                    }
-                    HStack {
-                        Text("plan.spentOfPlanned").font(.subheadline.weight(.semibold))
-                        Spacer()
-                        Text(verbatim: "\(Formatting.money(st.actualSpent, currency)) / \(Formatting.money(planned, currency))")
-                            .font(.subheadline).monospacedDigit().foregroundStyle(.secondary)
-                    }
-                    Meter(ratio: ratio, level: ratio >= 1 ? .over : ratio >= 0.8 ? .warn : .ok)
-                    HStack(alignment: .top) {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("plan.plannedClose").font(.caption).foregroundStyle(.secondary)
-                            Text(verbatim: Formatting.money(st.plannedClose, currency)).font(.body.weight(.bold)).monospacedDigit()
-                        }
-                        Spacer()
-                        VStack(alignment: .trailing, spacing: 2) {
-                            Text("plan.actualClose").font(.caption).foregroundStyle(.secondary)
-                            Text(verbatim: Formatting.money(st.actualClose, currency)).font(.body.weight(.bold)).monospacedDigit()
-                        }
-                    }
-                }
-                .foregroundStyle(.primary)
-            }
-            .buttonStyle(.plain)
-            .card()
-        }
-    }
-}
-
 /// «Deudas»: each loan with its balance and payoff month.
 struct DebtsCard: View {
     @Query(filter: #Predicate<AccountItem> { $0.deleted == false }, sort: \AccountItem.name) private var accounts: [AccountItem]
@@ -155,7 +104,7 @@ struct DebtsCard: View {
     }
 }
 
-/// Cards due within 7 days, for «Próximos pagos».
+/// A card's next payment, for «Para hoy» and «Pagos».
 struct CardDueRow: View {
     let account: AccountItem
     let cycle: PlanTools.CardCycle
@@ -181,6 +130,8 @@ struct CardDueRow: View {
 struct YearlyRow: View {
     let item: YearlyItem
     let state: PlanTools.YearlyState
+    /// «Ya pagué», for one due this month or late (docs/design/ux-journeys.md).
+    var pay: (() -> Void)? = nil
 
     var body: some View {
         HStack(spacing: 12) {
@@ -192,6 +143,11 @@ struct YearlyRow: View {
                     .foregroundStyle(state.status == .late ? Theme.spend : state.status == .this_month ? Theme.warn : .secondary)
             }
             Spacer(minLength: 0)
+            if let pay, state.status == .this_month || state.status == .late {
+                Button(action: pay) { Label("reminders.payNow", systemImage: "checkmark") }
+                    .buttonStyle(.bordered)
+                    .font(.caption.weight(.semibold))
+            }
         }
     }
 }
@@ -230,12 +186,18 @@ struct PlanView: View {
                 }
                 .buttonStyle(.borderless)
                 ForEach(st.byCurrency, id: \.currency) { c in
+                    // docs/design/ux-journeys.md: the estimated close is the number; planned and «so far» explain it.
                     VStack(alignment: .leading, spacing: 4) {
-                        Text("plan.closeIn \(c.currency)").font(.caption).foregroundStyle(.secondary)
-                        Text(verbatim: Formatting.money(c.plannedClose, c.currency)).font(.title2.weight(.bold)).monospacedDigit()
-                        Text("plan.closeDetail \(Formatting.money(c.plannedIncome, c.currency)) \(Formatting.money(c.plannedExpense, c.currency)) \(Formatting.money(c.setAside, c.currency))")
+                        if month < MoneyTools.month(Date()) {
+                            Text("plan.closedIn \(c.currency)").font(.caption).foregroundStyle(.secondary)
+                        } else {
+                            Text("plan.closeIn \(c.currency)").font(.caption).foregroundStyle(.secondary)
+                        }
+                        Text(verbatim: Formatting.money(c.estimatedClose, c.currency)).font(.title2.weight(.bold)).monospacedDigit()
+                            .foregroundStyle(c.level == .over ? Theme.spend : c.level == .watch ? Theme.warn : Color.primary)
+                        Text("plan.plannedDetail \(Formatting.money(c.plannedClose, c.currency)) \(Formatting.money(c.plannedIncome, c.currency)) \(Formatting.money(c.plannedExpense, c.currency)) \(Formatting.money(c.setAside, c.currency))")
                             .font(.caption).foregroundStyle(.secondary)
-                        Text("plan.actualDetail \(Formatting.money(c.actualClose, c.currency)) \(Formatting.money(c.unplanned, c.currency))")
+                        Text("plan.soFarDetail \(Formatting.money(c.actualIncome, c.currency)) \(Formatting.money(c.actualSpent, c.currency)) \(Formatting.money(c.unplanned, c.currency))")
                             .font(.caption).foregroundStyle(.secondary)
                     }
                 }

@@ -141,8 +141,11 @@ struct MonthView: View {
     @AppStorage("space") private var spaceC = ""
     private var categories: [CategoryItem] { allCategories.inSpace(Spaces.valid(spaceC)) }
     @EnvironmentObject private var sync: SyncService
+    @Query(filter: #Predicate<PlanLineItem> { $0.deleted == false }) private var allLines: [PlanLineItem]
+    @Query(filter: #Predicate<YearlyItem> { $0.deleted == false }) private var allYearly: [YearlyItem]
     @State private var month = Calendar.current.dateInterval(of: .month, for: Date())!
     @State private var currency: String?
+    @State private var showPlan = false
 
     private var inMonth: [Movement] { movements.filter { month.contains($0.occurredAt) } }
     private var currencies: [String] {
@@ -173,21 +176,26 @@ struct MonthView: View {
         let brain = Smart.brain(movements: movements, categories: categories)
         let projection = month.contains(Date())
             ? Insights.projectMonth(movements.map(\.dto), recurring: brain.recurring, currency: cur) : nil
+        let ym = MoneyTools.month(month.start)
+        let here = Spaces.valid(spaceM)
+        let plan = PlanTools.plan(allLines.inSpace(here).filter { $0.month == ym }.map(\.dto), yearly: allYearly.inSpace(here).map(\.dto),
+                                  movements.map(\.dto), month: ym).byCurrency.first { $0.currency == cur }
+        let prevStart = Calendar.current.date(byAdding: .month, value: -1, to: month.start)!
+        let hadLastMonth = movements.contains { $0.kind == "expense" && $0.currency == cur && $0.occurredAt >= prevStart && $0.occurredAt < month.start }
+        // The order follows the questions (docs/design/ux-journeys.md): how am I doing, what do I have
+        // to do, where does the money go; the rest only when it has something to say.
         ScrollView {
             VStack(spacing: 16) {
                 header
                 FirstWeekCard()
                 NudgeCard(movements: movements, recurring: brain.recurring, currency: cur)
-                hero(spent: spent, earned: earned, projection: projection)
-                if pending > 0 { reviewBanner(pending) }
-                PaceCard(month: month, currency: cur, movements: movements)
-                RemindersCard()
-                PlanCard(month: MoneyTools.month(month.start), currency: cur, movements: movements)
+                hero(spent: spent, earned: earned, projection: projection, plan: plan)
+                TodayCard(movements: movements, pending: pending) { tab = 3 }
                 BudgetsCard(currency: cur, movements: movements)
-                FixedCard(brain: brain, currency: cur)
+                if spent > 0 || hadLastMonth { PaceCard(month: month, currency: cur, movements: movements) }
+                categoriesCard(spent: spent)
                 PotsCard(movements: movements)
                 DebtsCard()
-                categoriesCard(spent: spent)
                 recentCard
             }
             .padding(.horizontal, 16)
@@ -196,6 +204,19 @@ struct MonthView: View {
         .background(Theme.background)
         .toolbar(.hidden, for: .navigationBar)
         .refreshable { await sync.sync() }
+        .navigationDestination(isPresented: $showPlan) { PlanView(month: MoneyTools.month(month.start)) }
+    }
+
+    private func headline(_ plan: PlanTools.CurrencyPlan, past: Bool) -> String {
+        let gap = Formatting.money(max(0, plan.plannedClose - plan.estimatedClose), cur)
+        switch (past, plan.level) {
+        case (false, .ok): return L("month.status.now.ok")
+        case (false, .watch): return String(localized: "month.status.now.watch \(gap)")
+        case (false, _): return L("month.status.now.over")
+        case (true, .ok): return L("month.status.past.ok")
+        case (true, .watch): return String(localized: "month.status.past.watch \(gap)")
+        case (true, _): return L("month.status.past.over")
+        }
     }
 
     private var header: some View {
@@ -220,8 +241,14 @@ struct MonthView: View {
         .padding(.top, 8)
     }
 
-    private func hero(spent: Int64, earned: Int64, projection: MonthProjection?) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
+    /// «How am I doing?»: one sentence against the plan, what was spent of what was planned, and the
+    /// estimated close the plan page and the assistant also show (docs/design/ux-journeys.md).
+    private func hero(spent: Int64, earned: Int64, projection: MonthProjection?, plan: PlanTools.CurrencyPlan?) -> some View {
+        let planned = plan.map { $0.level != .none } ?? false
+        let past = MoneyTools.month(month.start) < MoneyTools.month(Date())
+        let close: Int64? = planned ? plan?.estimatedClose
+            : (projection != nil && earned > 0 ? earned - (projection?.projected ?? 0) - (plan?.setAside ?? 0) : nil)
+        return VStack(alignment: .leading, spacing: 10) {
             HStack {
                 Text("month.spentIn \(Formatting.monthName(month.start))").font(.subheadline.weight(.semibold)).opacity(0.9)
                 Spacer()
@@ -240,6 +267,9 @@ struct MonthView: View {
                     .background(.black.opacity(0.16), in: Capsule())
                 }
             }
+            if let plan, planned {
+                Text(verbatim: headline(plan, past: past)).font(.headline)
+            }
             Text(Formatting.money(spent, cur))
                 .font(.system(size: 46, weight: .heavy, design: .default))
                 .monospacedDigit()
@@ -247,17 +277,37 @@ struct MonthView: View {
                 .minimumScaleFactor(0.5)
                 .lineLimit(1)
                 .contentTransition(.numericText())
-            ComparisonPill(month: month, currency: cur, spent: spent, movements: movements)
-            if let projection {
-                Text("month.projection \(Formatting.money(projection.projected, cur))")
-                    .font(.footnote.weight(.semibold)).opacity(0.92)
+            if let plan, planned {
+                if plan.plannedExpense > 0 {
+                    VStack(alignment: .leading, spacing: 6) {
+                        GeometryReader { geo in
+                            ZStack(alignment: .leading) {
+                                Capsule().fill(.white.opacity(0.25))
+                                Capsule().fill(.white)
+                                    .frame(width: geo.size.width * min(1, Double(spent) / Double(max(plan.plannedExpense, 1))))
+                            }
+                        }
+                        .frame(height: 8)
+                        Text("month.ofPlanned \(Formatting.money(plan.plannedExpense, cur))").font(.footnote.weight(.semibold)).opacity(0.9)
+                    }
+                }
+            } else {
+                ComparisonPill(month: month, currency: cur, spent: spent, movements: movements)
+                if let projection, spent > 0 {
+                    Text("month.projection \(Formatting.money(projection.projected, cur))")
+                        .font(.footnote.weight(.semibold)).opacity(0.92)
+                }
             }
             HStack(spacing: 10) {
+                if let close {
+                    heroStat(past ? "month.closed" : "month.close", Formatting.money(close, cur))
+                }
                 heroStat("month.income", Formatting.money(earned, cur))
-                heroStat("month.balance", Formatting.money(earned - spent, cur))
             }
             .padding(.top, 6)
         }
+        .contentShape(Rectangle())
+        .onTapGesture { if planned { showPlan = true } }
         .foregroundStyle(.white)
         .padding(20)
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -280,22 +330,6 @@ struct MonthView: View {
         .padding(.horizontal, 12)
         .padding(.vertical, 10)
         .background(.white.opacity(0.16), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-    }
-
-    private func reviewBanner(_ count: Int) -> some View {
-        Button { tab = 3 } label: {
-            HStack(spacing: 14) {
-                IconTile(systemName: "tray.fill", colors: [Color(hex: 0xFFB547), Color(hex: 0xFF7A45)], size: 42)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("month.reviewTitle \(count)").font(.headline)
-                    Text("month.reviewSub").font(.subheadline).foregroundStyle(.secondary)
-                }
-                Spacer()
-                Image(systemName: "chevron.right").foregroundStyle(.tertiary)
-            }
-            .card()
-        }
-        .buttonStyle(.plain)
     }
 
     private func categoriesCard(spent: Int64) -> some View {
@@ -514,7 +548,9 @@ struct MovementRow: View {
                     if movement.categoryAuto == 1 {
                         Image(systemName: "sparkles").foregroundStyle(Color(hex: 0xFF4F6D)).font(.caption2).accessibilityLabel("auto.mark")
                     }
-                    Text(verbatim: [category?.displayName ?? String(localized: "category.none"), Spaces.addedBy(movement)].compactMap { $0 }.joined(separator: " · ")).lineLimit(1)
+                    // Income needs no category, so it does not say «Sin categoría».
+                    Text(verbatim: [category?.displayName ?? (movement.kind == "income" ? L("form.income") : String(localized: "category.none")),
+                                    Spaces.addedBy(movement)].compactMap { $0 }.joined(separator: " · ")).lineLimit(1)
                 }
                 .font(.caption)
                 .foregroundStyle(.secondary)
@@ -649,12 +685,12 @@ struct MovementsView: View {
     @State private var filter = "all"
     @State private var editing: Movement?
     @State private var deleting: Movement?
-    static let filters = ["all", "expense", "income", "apple_pay"]
+    static let filters = ["all", "expense", "income", "apple_pay", "review"]
 
     private var filtered: [Movement] {
         let q = MerchantKey.normalize(query)
         return movements.filter { m in
-            (filter == "all" || m.kind == filter || m.source == filter)
+            (filter == "all" || (filter == "review" ? m.isPendingReview : m.kind == filter || m.source == filter))
                 && (q.isEmpty || MerchantKey.normalize("\(m.merchant ?? "") \(m.note ?? "") \(categories.first { $0.id == m.categoryId }?.displayName ?? "")").contains(q))
         }
     }

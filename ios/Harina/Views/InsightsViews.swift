@@ -148,35 +148,6 @@ struct FixedRow: View {
     }
 }
 
-/// Summary card: fixed charges per month in the hero currency and the next ones due.
-struct FixedCard: View {
-    let brain: Brain
-    let currency: String
-
-    var body: some View {
-        let items = brain.recurring.filter { $0.currency == currency }
-        if !items.isEmpty {
-            let monthly = items.reduce(Int64(0)) { $0 + $1.monthly }
-            let upcoming = items.filter { $0.status != .scheduled }
-            VStack(alignment: .leading, spacing: 10) {
-                HStack {
-                    Text("fixed.title").font(.headline)
-                    Spacer()
-                    NavigationLink("month.seeAll") { FixedView() }.font(.subheadline.weight(.semibold))
-                }
-                HStack(alignment: .firstTextBaseline, spacing: 8) {
-                    Text(verbatim: Formatting.money(monthly, currency)).font(.title2.weight(.heavy)).monospacedDigit()
-                    Text("fixed.perMonth \(items.count)").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
-                }
-                ForEach(Array((upcoming.isEmpty ? items : upcoming).prefix(4))) { r in
-                    FixedRow(item: r, category: brain.category(r.categoryId))
-                }
-            }
-            .card()
-        }
-    }
-}
-
 struct FixedView: View {
     @Query(filter: #Predicate<Movement> { $0.deleted == false }) private var allMovements: [Movement]
     @AppStorage("space") private var spaceM = ""
