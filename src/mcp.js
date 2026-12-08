@@ -17,7 +17,7 @@ import { parseAmount } from "../public/money.js";
 export const MODERN_VERSIONS = ["2026-07-28"];
 export const LEGACY_VERSIONS = ["2025-11-25", "2025-06-18", "2025-03-26"];
 const VERSION_KEY = "io.modelcontextprotocol/protocolVersion";
-const SERVER_INFO = { name: "harina", version: "1.6.0" };
+const SERVER_INFO = { name: "harina", version: "1.6.1" };
 
 class RpcError extends Error {
   constructor(code, message, data, status = 200) {

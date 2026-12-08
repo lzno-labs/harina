@@ -224,6 +224,32 @@ test("with a shared space, each category is listed once", async () => {
   assert.deepEqual(budget.created.categories, ["Comida"]);
 });
 
+test("saving to a named space never updates a row with the same name in another space", async () => {
+  // Regression: moving the plan to «Casa» updated the personal lines with the same names instead.
+  const { call, login, data } = await ready();
+  await call("/api/spaces", { method: "POST", headers: await login(), body: { name: "Casa" } });
+  const month = dayCR().slice(0, 7);
+  const mine = await data("save_plan_lines", { month, lines: [{ name: "Agua", amount: "7000" }] });
+  const shared = await data("save_plan_lines", { month, space: "Casa", lines: [{ name: "Agua", amount: "7000", owner: "Abi" }] });
+  assert.equal(shared.saved[0].action, "created");
+  assert.notEqual(shared.saved[0].id, mine.saved[0].id);
+  assert.equal((await data("get_plan", { month, space: "Casa" })).lines.length, 1);
+  assert.equal((await data("get_plan", { month, space: "personal" })).lines[0].owner, null, "the personal line is untouched");
+  const again = await data("save_plan_lines", { month, lines: [{ name: "Agua", amount: "8000" }] });
+  assert.equal(again.saved[0].id, mine.saved[0].id, "without a space, the personal line is updated");
+
+  const pot = await data("save_pot", { name: "Viajes" });
+  const sharedPot = await data("save_pot", { name: "Viajes", space: "Casa" });
+  assert.ok(sharedPot.created && sharedPot.created.id !== pot.created.id);
+  const acc = await data("save_account", { name: "Hipoteca", kind: "loan" });
+  const sharedAcc = await data("save_account", { name: "Hipoteca", kind: "loan", space: "Casa" });
+  assert.ok(sharedAcc.created && sharedAcc.created.id !== acc.created.id);
+  const y = await data("save_yearly_expenses", { items: [{ name: "Marchamo", amount: "1000", month: 11 }] });
+  const sharedY = await data("save_yearly_expenses", { space: "Casa", items: [{ name: "Marchamo", amount: "1000", month: 11 }] });
+  assert.equal(sharedY.saved[0].action, "created");
+  assert.notEqual(sharedY.saved[0].id, y.saved[0].id);
+});
+
 test("clear answers: whether a month has a plan, the personal space's name, and loans", async () => {
   const { tool, data } = await ready();
   const month = dayCR().slice(0, 7);

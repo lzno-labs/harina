@@ -68,7 +68,7 @@ None is contradicted.
   - a plan line matches on the same month, kind, currency and name;
   - every other kind of row matches on its name.
 
-  Saving the same list twice changes nothing. A row found by its name keeps how its name is written; only an id renames it.
+  Saving the same list twice changes nothing. A row found by its name keeps how its name is written; only an id renames it. When the assistant names a space, a name only matches in that space (fixed in 1.6.1: saving the plan to «Casa» updated the personal lines with the same names instead of creating them in «Casa»).
 - **Only what is sent changes.** An update starts from the stored row. A field the assistant leaves out keeps its value; `null` or `""` clears it.
 - **A batch is checked line by line.** The valid lines are saved and each invalid one comes back with its reason, as `add_transactions` already does.
 - **Tombstones keep flags valid.** Found while building this: deleting a checked-off plan line failed, because a tombstone set `done` (NOT NULL) to null. A tombstone now sets flags to 0, for every client.
