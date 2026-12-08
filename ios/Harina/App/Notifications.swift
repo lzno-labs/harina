@@ -102,7 +102,7 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
             await SyncService.shared.sync()
         } else if response.actionIdentifier != UNNotificationDismissActionIdentifier {
             // "Otra…" or a tap on the notification: open harina on "Por revisar".
-            UserDefaults.standard.set(3, forKey: "openTab")
+            UserDefaults.standard.set(true, forKey: "openReview")
         }
     }
 }

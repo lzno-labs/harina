@@ -4,7 +4,7 @@
 "tab.month" = "Resumen";
 "tab.movements" = "Movimientos";
 "tab.add" = "Anotar";
-"tab.review" = "Por revisar";
+"tab.plan" = "Plan";
 "tab.settings" = "Ajustes";
 
 "lock.reason" = "Abre Harina";
@@ -413,7 +413,7 @@
 "legal.privacy" = "aviso de privacidad";
 
 /* Settings as a short list */
-"settings.money" = "Tu dinero";
+"settings.setup" = "Configura";
 "settings.captureRow" = "Pagos con Apple Pay";
 "settings.account" = "Tu cuenta";
 "settings.off" = "Apagada";
@@ -447,13 +447,13 @@
 "budgets.left %@" = "Te quedan %@";
 "budgets.over %@" = "Te pasaste por %@";
 "budgets.of %@ %@" = "%1$@ de %2$@";
-"budgets.empty" = "Todavía no tienes sobres. Toca + para crear uno, por ejemplo «Mesada».";
+"budgets.empty" = "Todavía no tienes sobres.";
 "budgets.new" = "Nuevo sobre";
 "budgets.name" = "Nombre, por ejemplo «Mesada»";
 "budgets.amount" = "Tope del mes";
 "budgets.categories" = "Categorías que cuentan";
-"budgets.create" = "Crear sobre";
-"budgets.hint" = "Un sobre suma lo que gastas en el mes en sus categorías. Te avisamos al 80 % y al pasarte. Es del espacio que estás viendo. Toca uno para editarlo.";
+"budgets.create" = "Nuevo sobre";
+"budgets.hint" = "Un sobre es una línea de gasto de tu plan con categorías: suma lo que gastas en ellas en el mes y te avisa al 80 % y al pasarte. Se copia con el plan al mes siguiente. Es del espacio que estás viendo.";
 "pots.title" = "Ahorros";
 "pots.saving" = "Ahorro";
 "pots.withdrawal" = "Retiro de ahorro";
@@ -770,3 +770,38 @@
 "payments.cards" = "Tarjetas";
 "payments.empty" = "Agrega un recordatorio para lo que Harina no ve, como la luz o el agua. Las tarjetas con su corte, los gastos anuales y los cobros fijos aparecen aquí solos.";
 "payments.hint" = "Las tarjetas salen con su corte y su fecha de pago. Los fijos se cobran solos: aquí solo los ves venir.";
+
+/* docs/design/ux-journeys.md, phases 2 and 3 */
+"budgets.inPlan %@" = "En tu plan de %@";
+"budgets.older" = "Sobres de antes";
+"plan.addShare %@" = "Aporte a %@";
+"plan.shareName %@" = "Aporte a %@";
+"loans.empty" = "No tienes préstamos.";
+"loans.add" = "Agregar préstamo";
+"loans.hint" = "Un préstamo es una cuenta de tipo préstamo: con su saldo, tasa y cuota ves cuándo terminas y cuánto ahorras con un abono.";
+"close.title %@" = "Así cerró %@";
+"close.hide" = "Listo";
+"close.level.ok" = "Cerraste dentro del plan";
+"close.level.watch" = "Cerraste por encima del plan";
+"close.level.over" = "Cerraste en rojo";
+"close.planned %@" = "Planeabas cerrar en %@";
+"close.over" = "Se pasaron";
+"close.copy %@" = "Copiar el plan a %@";
+"close.copyHint" = "Lo que se pasó empieza en lo que de verdad gastaste; lo demás, igual.";
+"close.save" = "Pasar el sobrante a un ahorro";
+"home.level.ok %@" = "Vas bien: cierras en %@";
+"home.level.watch %@" = "Ojo: cierras en %@";
+"home.level.over %@" = "En rojo: cierras en %@";
+"home.due %lld" = "%lld por pagar esta semana";
+"home.nothing" = "Nada pendiente";
+"month.tabsMoved" = "Cambiamos las pestañas: lo que hay que revisar ahora está en «Para hoy» y en Movimientos, y el plan tiene su propia pestaña con pagos, sobres, ahorros, deudas y gastos anuales.";
+"month.gotIt" = "Entendido";
+"cards.cut %@" = "Cortó %@";
+"cards.cutPay %@ %@" = "Paga %1$@ antes del %2$@";
+"cards.cutNothing" = "Sin compras en este corte";
+"cards.reconcile" = "Cuadrar el estado de cuenta";
+"cards.reconcileHow" = "Descarga el estado del banco y pásaselo a tu asistente conectado diciéndole «cuadra mi estado de cuenta». Te dice qué coincide y qué falta, y lo anota con tu visto bueno.";
+"firstweek.accounts" = "Agrega tus cuentas y tarjetas";
+"firstweek.accounts.text" = "Las tuyas, para que tus gastos caigan en tu espacio personal.";
+"firstweek.plan" = "Haz tu plan personal";
+"firstweek.plan.text" = "Tus ingresos, tus gastos y tu aporte a lo compartido.";

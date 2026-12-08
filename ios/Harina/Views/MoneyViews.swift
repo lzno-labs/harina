@@ -75,19 +75,54 @@ struct ReminderRow: View {
 }
 
 /// Envelopes of this month in the summary's currency.
+/// One envelope to show: a plan line with categories (docs/design/ux-journeys.md) or an envelope
+/// made before that.
+struct EnvelopeEntry: Identifiable {
+    let id: String
+    let name: String
+    let currency: String
+    let total: Int64
+    let state: MoneyTools.BudgetState
+    var line: PlanLineItem?
+    var budget: BudgetItem?
+}
+
+enum Envelopes {
+    /// This month's envelopes in a space: plan lines with categories first, then the older envelopes
+    /// that no line covers (all of them with `keepCovered`).
+    static func all(space: String, lines: [PlanLineItem], budgets: [BudgetItem], movements: [Movement], keepCovered: Bool = false) -> [EnvelopeEntry] {
+        let month = MoneyTools.month(Date())
+        let mine = lines.inSpace(space).filter { $0.month == month && $0.kind == "expense" }
+        let txs = movements.map(\.dto)
+        let st = PlanTools.plan(mine.map(\.dto), yearly: [], txs, month: month)
+        var out: [EnvelopeEntry] = []
+        var covered: [String: Set<String>] = [:]
+        for l in mine {
+            guard let state = st.lineStatus[l.id] else { continue }
+            covered[l.currency, default: []].formUnion(l.categoryIds)
+            out.append(EnvelopeEntry(id: "l-" + l.uid, name: l.name, currency: l.currency, total: l.amountMinor, state: state, line: l))
+        }
+        for b in budgets.inSpace(space) where keepCovered || !Set(b.categoryIds).isSubset(of: covered[b.currency] ?? []) {
+            out.append(EnvelopeEntry(id: "b-" + b.uid, name: b.name, currency: b.currency, total: b.amountMinor,
+                                     state: MoneyTools.budget(b.dto, txs, month: month), budget: b))
+        }
+        return out
+    }
+}
+
 struct BudgetsCard: View {
     let currency: String
     let movements: [Movement]
     @Query(filter: #Predicate<BudgetItem> { $0.deleted == false }) private var all: [BudgetItem]
+    @Query(filter: #Predicate<PlanLineItem> { $0.deleted == false }) private var lines: [PlanLineItem]
     @AppStorage("space") private var space = ""
     @State private var editing: BudgetItem?
+    @State private var editingLine: PlanLineItem?
 
     var body: some View {
-        // In the summary only the envelopes at 80 % or more (docs/design/ux-journeys.md).
-        let txs = movements.map(\.dto)
-        let list = all.inSpace(Spaces.valid(space)).filter { $0.currency == currency }
-            .map { ($0, MoneyTools.budget($0.dto, txs, month: MoneyTools.month(Date()))) }
-            .filter { $0.1.level != .ok }
+        // In the summary only what is at 80 % or more (docs/design/ux-journeys.md).
+        let list = Envelopes.all(space: Spaces.valid(space), lines: lines, budgets: all, movements: movements)
+            .filter { $0.currency == currency && $0.state.level != .ok }
         if !list.isEmpty {
             VStack(alignment: .leading, spacing: 12) {
                 HStack {
@@ -95,34 +130,45 @@ struct BudgetsCard: View {
                     Spacer()
                     NavigationLink("month.seeAll") { BudgetsView() }.font(.subheadline.weight(.semibold))
                 }
-                ForEach(list, id: \.0.uid) { item in
-                    BudgetRow(budget: item.0, state: item.1)
-                        .tapToEdit { editing = item.0 }
+                ForEach(list) { e in
+                    BudgetRow(name: e.name, currency: e.currency, total: e.total, state: e.state)
+                        .tapToEdit { if let l = e.line { editingLine = l } else { editing = e.budget } }
                 }
             }
             .card()
             .sheet(item: $editing) { b in NavigationStack { BudgetForm(budget: b) } }
+            .sheet(item: $editingLine) { l in NavigationStack { PlanLineForm(line: l, month: l.month, kind: l.kind) } }
         }
     }
 }
 
 struct BudgetRow: View {
-    let budget: BudgetItem
+    let name: String
+    let currency: String
+    let total: Int64
     let state: MoneyTools.BudgetState
+
+    init(name: String, currency: String, total: Int64, state: MoneyTools.BudgetState) {
+        self.name = name; self.currency = currency; self.total = total; self.state = state
+    }
+
+    init(budget: BudgetItem, state: MoneyTools.BudgetState) {
+        self.init(name: budget.name, currency: budget.currency, total: budget.amountMinor, state: state)
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack {
-                Text(verbatim: budget.name).font(.body.weight(.semibold))
+                Text(verbatim: name).font(.body.weight(.semibold))
                 Spacer()
                 Text(verbatim: state.left >= 0
-                     ? String(localized: "budgets.left \(Formatting.money(state.left, budget.currency))")
-                     : String(localized: "budgets.over \(Formatting.money(-state.left, budget.currency))"))
+                     ? String(localized: "budgets.left \(Formatting.money(state.left, currency))")
+                     : String(localized: "budgets.over \(Formatting.money(-state.left, currency))"))
                     .font(.subheadline.weight(state.level == .over ? .bold : .regular))
                     .foregroundStyle(state.level == .over ? Theme.spend : .secondary)
             }
             Meter(ratio: state.ratio, level: state.level)
-            Text(verbatim: String(localized: "budgets.of \(Formatting.money(state.spent, budget.currency)) \(Formatting.money(budget.amountMinor, budget.currency))"))
+            Text(verbatim: String(localized: "budgets.of \(Formatting.money(state.spent, currency)) \(Formatting.money(total, currency))"))
                 .font(.caption).foregroundStyle(.secondary).monospacedDigit()
         }
     }
@@ -236,33 +282,50 @@ private func positiveAmount(_ text: String, _ currency: String) -> Int64? {
 struct BudgetsView: View {
     @Environment(\.modelContext) private var context
     @Query(filter: #Predicate<BudgetItem> { $0.deleted == false }) private var all: [BudgetItem]
+    @Query(filter: #Predicate<PlanLineItem> { $0.deleted == false }) private var lines: [PlanLineItem]
     @Query(filter: #Predicate<Movement> { $0.deleted == false }) private var movements: [Movement]
     @AppStorage("space") private var space = ""
     @State private var adding = false
     @State private var editing: BudgetItem?
+    @State private var editingLine: PlanLineItem?
 
     var body: some View {
-        let list = all.inSpace(Spaces.valid(space))
-        let txs = movements.inSpace(Spaces.valid(space)).map(\.dto)
+        // docs/design/ux-journeys.md: the envelopes are this month's plan lines with categories; the
+        // envelopes made before that keep working below them.
+        let here = Spaces.valid(space)
+        let month = MoneyTools.month(Date())
+        let list = Envelopes.all(space: here, lines: lines, budgets: all, movements: movements.inSpace(here), keepCovered: true)
+        let fromPlan = list.filter { $0.line != nil }
+        let older = list.filter { $0.budget != nil }
         List {
             Section {
-                if list.isEmpty { Text("budgets.empty").foregroundStyle(.secondary) }
-                ForEach(list, id: \.uid) { b in
-                    BudgetRow(budget: b, state: MoneyTools.budget(b.dto, txs, month: MoneyTools.month(Date())))
-                        .tapToEdit { editing = b }
+                if fromPlan.isEmpty { Text("budgets.empty").foregroundStyle(.secondary) }
+                ForEach(fromPlan) { e in
+                    BudgetRow(name: e.name, currency: e.currency, total: e.total, state: e.state)
+                        .tapToEdit { editingLine = e.line }
                 }
-                .onDelete { idx in
-                    for i in idx { list[i].deleted = true; list[i].touch() }
-                    saveAndSync(context)
-                }
-            } footer: {
-                Text("budgets.hint")
+                Button { adding = true } label: { Label("budgets.create", systemImage: "plus") }
+            } header: {
+                Text("budgets.inPlan \(PlanText.monthName(month))")
             }
+            if !older.isEmpty {
+                Section("budgets.older") {
+                    ForEach(older) { e in
+                        BudgetRow(name: e.name, currency: e.currency, total: e.total, state: e.state)
+                            .tapToEdit { editing = e.budget }
+                    }
+                    .onDelete { idx in
+                        for i in idx { older[i].budget?.deleted = true; older[i].budget?.touch() }
+                        saveAndSync(context)
+                    }
+                }
+            }
+            Section { } footer: { Text("budgets.hint") }
         }
         .navigationTitle("budgets.title")
-        .toolbar { ToolbarItem(placement: .topBarTrailing) { Button { adding = true } label: { Label("budgets.create", systemImage: "plus") } } }
-        .sheet(isPresented: $adding) { NavigationStack { BudgetForm() } }
+        .sheet(isPresented: $adding) { NavigationStack { PlanLineForm(line: nil, month: month, kind: "expense", priority: 3) } }
         .sheet(item: $editing) { b in NavigationStack { BudgetForm(budget: b) } }
+        .sheet(item: $editingLine) { l in NavigationStack { PlanLineForm(line: l, month: l.month, kind: l.kind) } }
     }
 }
 

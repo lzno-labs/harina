@@ -25,6 +25,8 @@ struct PaymentItem: Identifiable {
     enum Kind {
         case reminder(ReminderItem, MoneyTools.ReminderState)
         case card(AccountItem, PlanTools.CardCycle)
+        /// The two days after a card's cut-off (docs/design/ux-journeys.md, phase 3).
+        case cardCut(AccountItem, PlanTools.CardCycle)
         case yearly(YearlyItem, PlanTools.YearlyState)
         case fixed(Recurring)
     }
@@ -50,7 +52,11 @@ enum Payments {
         let txs = movements.map(\.dto)
         for a in accounts.inSpace(space) where a.kind == "card" {
             if let c = PlanTools.cardCycle(a.dto, txs) {
-                out.append(PaymentItem(id: "c-" + a.id, days: c.days, paid: false, auto: false, amounts: c.statement ?? c.spent, kind: .card(a, c)))
+                if CardCut.justCut(c) {
+                    out.append(PaymentItem(id: "c-" + a.id, days: 0, paid: false, auto: false, amounts: c.statement ?? c.closed, kind: .cardCut(a, c)))
+                } else {
+                    out.append(PaymentItem(id: "c-" + a.id, days: c.days, paid: false, auto: false, amounts: c.statement ?? c.spent, kind: .card(a, c)))
+                }
             }
         }
         for y in yearly.inSpace(space) {
@@ -89,6 +95,8 @@ struct PaymentRow: View {
             ReminderRow(reminder: r, state: st) { payReminder(r) }
         case let .card(a, c):
             CardDueRow(account: a, cycle: c).tapToEdit { edit(item) }
+        case let .cardCut(a, c):
+            CardCutRow(account: a, cycle: c)
         case let .yearly(y, st):
             YearlyRow(item: y, state: st, pay: { payYearly(y, st) }).tapToEdit { edit(item) }
         case let .fixed(r):
@@ -164,7 +172,7 @@ struct TodayCard: View {
 
     private func open(_ item: PaymentItem) {
         switch item.kind {
-        case let .card(a, _): editingAccount = a
+        case let .card(a, _), let .cardCut(a, _): editingAccount = a
         case let .yearly(y, _): editingYearly = y
         default: break
         }
@@ -243,7 +251,7 @@ struct PaymentsView: View {
 
     private func open(_ item: PaymentItem) {
         switch item.kind {
-        case let .card(a, _): editingAccount = a
+        case let .card(a, _), let .cardCut(a, _): editingAccount = a
         case let .yearly(y, _): editingYearly = y
         default: break
         }

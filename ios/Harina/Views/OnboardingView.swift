@@ -532,6 +532,12 @@ struct FirstWeekCard: View {
     @AppStorage("watchCheck") private var watchCheck = ""
     @AppStorage("firstWeekHidden") private var hidden = false
     @EnvironmentObject private var sync: SyncService
+    @Query(filter: #Predicate<AccountItem> { $0.deleted == false && $0.space == "" }) private var myAccounts: [AccountItem]
+    @Query(filter: #Predicate<PlanLineItem> { $0.deleted == false && $0.space == "" }) private var myLines: [PlanLineItem]
+
+    /// Someone who joined a shared space starts with their own accounts and personal plan
+    /// (docs/design/ux-journeys.md, phase 3).
+    private var partner: Bool { Spaces.shared.contains { $0.members.count > 1 } }
 
     private var offline: (done: Bool, waiting: Bool) {
         guard let id = AppSettings.offlineCaptureId, let m = captured.first(where: { $0.id == id }) else { return (false, false) }
@@ -565,6 +571,12 @@ struct FirstWeekCard: View {
                 }
                 item(done: offline.done, "firstweek.offline",
                      offline.waiting ? "firstweek.offline.waiting" : sync.isLinked ? "firstweek.offline.text" : "firstweek.offline.link")
+                if partner {
+                    NavigationLink { CardsView() } label: { item(done: !myAccounts.isEmpty, "firstweek.accounts", "firstweek.accounts.text") }
+                        .buttonStyle(.plain)
+                    NavigationLink { PlanView(month: MoneyTools.month(Date())) } label: { item(done: !myLines.isEmpty, "firstweek.plan", "firstweek.plan.text") }
+                        .buttonStyle(.plain)
+                }
             }
             .card()
         }

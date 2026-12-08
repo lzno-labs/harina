@@ -17,7 +17,8 @@ struct RootView: View {
     @State private var celebrate: Movement?
     @AppStorage("firstCaptureSeen") private var firstCaptureSeen = false
     /// Set by a notification ("Otra…" or a tap) to open "Por revisar".
-    @AppStorage("openTab") private var openTab = -1
+    @AppStorage("openReview") private var openReview = false
+    @State private var showReview = false
 
     private var applePayCount: Int { movements.filter { $0.source == "apple_pay" }.count }
 
@@ -33,8 +34,10 @@ struct RootView: View {
             NavigationStack { MonthView(tab: $tab) }
                 .tabItem { Label("tab.month", systemImage: "house.fill") }
                 .tag(0)
+            // docs/design/ux-journeys.md, phase 2: the review queue lives in Movements and «Para hoy».
             NavigationStack { MovementsView() }
                 .tabItem { Label("tab.movements", systemImage: "list.bullet") }
+                .badge(movements.filter(\.isPendingReview).count)
                 .tag(1)
             NavigationStack {
                 MovementForm(movement: nil) { m in
@@ -46,9 +49,8 @@ struct RootView: View {
             }
                 .tabItem { Label("tab.add", systemImage: "plus.circle.fill") }
                 .tag(2)
-            NavigationStack { ReviewView() }
-                .tabItem { Label("tab.review", systemImage: "tray.fill") }
-                .badge(movements.filter(\.isPendingReview).count)
+            NavigationStack { PlanView(month: MoneyTools.month(Date())) }
+                .tabItem { Label("tab.plan", systemImage: "calendar") }
                 .tag(3)
             NavigationStack { SettingsView() }
                 .tabItem { Label("tab.settings", systemImage: "slider.horizontal.3") }
@@ -76,11 +78,12 @@ struct RootView: View {
         .onChange(of: tab) { _, new in if new != 2 { lastTab = new } }
         .onAppear {
             checkFirstCapture()
-            if openTab >= 0 { tab = openTab; openTab = -1 }
+            if openReview { showReview = true; openReview = false }
         }
-        .onChange(of: openTab) { _, new in
-            if new >= 0 { tab = new; openTab = -1 }
+        .onChange(of: openReview) { _, new in
+            if new { showReview = true; openReview = false }
         }
+        .sheet(isPresented: $showReview) { NavigationStack { ReviewView() }.environmentObject(SyncService.shared) }
         .onChange(of: applePayCount) { _, _ in checkFirstCapture() }
         .sheet(item: $celebrate) { FirstCaptureView(movement: $0).environmentObject(SyncService.shared) }
     }
@@ -146,6 +149,7 @@ struct MonthView: View {
     @State private var month = Calendar.current.dateInterval(of: .month, for: Date())!
     @State private var currency: String?
     @State private var showPlan = false
+    @State private var showReview = false
 
     private var inMonth: [Movement] { movements.filter { month.contains($0.occurredAt) } }
     private var currencies: [String] {
@@ -187,10 +191,13 @@ struct MonthView: View {
         ScrollView {
             VStack(spacing: 16) {
                 header
+                TabsNotice(movements: movements)
                 FirstWeekCard()
+                CloseCard(movements: movements)
                 NudgeCard(movements: movements, recurring: brain.recurring, currency: cur)
                 hero(spent: spent, earned: earned, projection: projection, plan: plan)
-                TodayCard(movements: movements, pending: pending) { tab = 3 }
+                TodayCard(movements: movements, pending: pending) { showReview = true }
+                HomeCard()
                 BudgetsCard(currency: cur, movements: movements)
                 if spent > 0 || hadLastMonth { PaceCard(month: month, currency: cur, movements: movements) }
                 categoriesCard(spent: spent)
@@ -205,6 +212,7 @@ struct MonthView: View {
         .toolbar(.hidden, for: .navigationBar)
         .refreshable { await sync.sync() }
         .navigationDestination(isPresented: $showPlan) { PlanView(month: MoneyTools.month(month.start)) }
+        .navigationDestination(isPresented: $showReview) { ReviewView() }
     }
 
     private func headline(_ plan: PlanTools.CurrencyPlan, past: Bool) -> String {
@@ -699,7 +707,21 @@ struct MovementsView: View {
         let days = Dictionary(grouping: Array(filtered.prefix(300))) { Calendar.current.startOfDay(for: $0.occurredAt) }
             .map { DayGroup(day: $0.key, list: $0.value) }
             .sorted { $0.day > $1.day }
+        let pending = movements.filter(\.isPendingReview).count
         List {
+            if pending > 0 {
+                Section {
+                    NavigationLink { ReviewView() } label: {
+                        HStack(spacing: 12) {
+                            IconTile(systemName: "tray.fill", colors: [Color(hex: 0xFFB547), Color(hex: 0xFF7A45)], size: 34)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("month.reviewTitle \(pending)").font(.body.weight(.semibold))
+                                Text("month.reviewSub").font(.caption).foregroundStyle(.secondary)
+                            }
+                        }
+                    }
+                }
+            }
             Section {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 8) {

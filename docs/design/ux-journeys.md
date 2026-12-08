@@ -1,7 +1,7 @@
 # Design: customer journeys and a simpler app
 
 - **Issue:** owner request, 2026-12-08: «ya que tenemos muchas nuevas características… mejorar el UX. Piensa en customer journeys».
-- **Status:** Approved. The owner delegated the decisions on 2026-12-08 («toma tú las decisiones»). They are recorded below. Phase 1 is built in the same PR as this status change.
+- **Status:** Approved and built. The owner delegated the decisions on 2026-12-08 («toma tú las decisiones»). Phase 1 shipped in #45. On the same day the owner asked to build everything at once, so phases 2 and 3 are one PR.
 - **Author:** owner session (claude)
 - **Touches:** navigation and screens on web and iPhone. No new data in phase 1, no AI, no cost.
 
@@ -121,6 +121,23 @@ Taken on 2026-12-08 by the owner session, under the owner's delegation. Each one
    - The fixed charges card and the plan card leave the summary. The hero shows the plan, and «Pagos» shows the fixed charges.
    - The pace chart shows only when there is spending this month or the one before.
    - «Ya pagué» applies to reminders and yearly expenses. A card payment is a transfer and fixed charges come by themselves, so those rows have no button.
+
+## How phases 2 and 3 are built
+
+No new data: everything reads what plan lines, envelopes, cards and spaces already store.
+
+- **Plan lines as envelopes.** `planStatus` (web, MCP) and `PlanTools.plan` (HarinaKit) return `lineStatus`: each expense line with categories, warn at 80 % and over at 100 %, like `budgetStatus`. «Sobres» lists those lines first and «Nuevo sobre» creates one. Envelopes made before keep working; the summary and the iPhone alert skip an old envelope whose categories a line of the month already covers.
+- **A month that ended closes at what happened.** Income as it came, and each line with categories at what it reached. Lines without categories keep their plan, since only the person knows whether they were paid.
+- **Copying the plan adjusted to what was spent.** `copyPlan` and `PlanTools.copy` take the actuals of the month before: an expense line that went over starts at what was spent, the rest keep their plan. The MCP's `copy_plan` takes `adjust_to_actual`.
+- **Tabs.** Resumen · Movimientos · + · Plan · Ajustes. The review badge is on Movimientos, which shows the queue on top. A notification that used to open «Revisar» opens the queue as a sheet. The web keeps `#/revisar` and sends the old `#/ajustes/sobres`, `ahorros`, `recordatorios` and `anuales` links to `#/plan/...`.
+- **The Plan tab** opens the month's plan, with links on top to Pagos, Sobres, Ahorros, Deudas (a new page that lists the loans) and Gastos anuales.
+- **«Así cerró …»** shows in the summary for the first 10 days of a month, until dismissed, per space.
+- **Card statement.** For the two days after a card's cut-off, its row in «Para hoy» shows what the closed cycle spent (`cardCycle().closed`), or the statement's balance when it was saved after the cut-off, and how to check the statement with the assistant.
+- **Couples.**
+  - From the personal space, the summary has one line per shared space: its estimated close and what is due there this week. A tap switches to that space.
+  - The plan page offers «Aporte a {space}» as a ready-made expense line.
+  - When the person shares a space with someone else, the start list asks for their own accounts and personal plan.
+- **The tabs notice** shows once, only to people with movements from before 2026-12-09.
 
 ## Relevant ADRs
 
