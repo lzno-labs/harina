@@ -41,7 +41,9 @@ Harina is a remote MCP server at `https://<your harina>/mcp` with its own OAuth 
 - **ChatGPT**: Plugins, "Add custom MCP server", paste the URL.
 - **Claude Code** / **Gemini CLI**: add an HTTP MCP server with the same URL; they open the browser to sign in.
 
-You choose "see" (summary, movements, recurring, to review, categories, accounts) and, optionally, "add and categorize". It can never delete or change amounts. Connections are listed and revocable in Settings. Design: [`docs/design/mcp.md`](docs/design/mcp.md), [ADR 0004](docs/adr/0004-oauth-and-mcp.md).
+You choose "see" (summary, movements, recurring, to review, categories, accounts, monthly plan, yearly expenses, envelopes, savings, reminders) and, optionally, "add, categorize and plan". It can never delete movements or change their amounts. Connections are listed and revocable in Settings. Design: [`docs/design/mcp.md`](docs/design/mcp.md), [ADR 0004](docs/adr/0004-oauth-and-mcp.md).
+
+**Plan your money from the chat.** Everything in the app's plan works from your assistant too: "load December's plan from this spreadsheet", "my Visa closes on the 30th and is due on the 10th", "the car tax is due in December", "what do I have to pay this week?", "what if I pay an extra 50,000 on the mortgage?". It shows you what it will save and waits for your yes; saving the same thing twice never duplicates it. Design: [`docs/design/mcp-everything.md`](docs/design/mcp-everything.md).
 
 **Reconcile a bank statement.** Give your assistant the statement (a PDF from your bank, for example) and ask it to reconcile it with Harina. It compares every line with your movements, shows what matched, what is missing and what has a different amount, and, once you agree, adds the missing ones. Adding the same statement twice never duplicates anything, and a movement you deleted is not added back. Design: [`docs/design/mcp-statements.md`](docs/design/mcp-statements.md).
 

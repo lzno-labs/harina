@@ -199,8 +199,8 @@ export function validateRecord(entity, rec, now = Date.now()) {
   // written now instead of being refused (docs/adr/0008-partial-push.md).
   const row = { id: rec.id, updated_at: rec.updated_at > now + MAX_FUTURE_MS ? now : rec.updated_at, deleted };
   for (const f of fields) {
-    // A tombstone keeps only what the table needs to stay valid.
-    row[f[0]] = deleted && !f[2].required ? null : checkField(entity, f, rec[f[0]]);
+    // A tombstone keeps only what the table needs to stay valid: a flag (NOT NULL) becomes 0.
+    row[f[0]] = deleted && !f[2].required ? (f[1] === "bool" ? 0 : null) : checkField(entity, f, rec[f[0]]);
   }
   if (row.needs_review === null) row.needs_review = 0;
   if (row.category_auto === null) row.category_auto = 0;
