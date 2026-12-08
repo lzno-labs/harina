@@ -63,6 +63,10 @@ test("the plan of a month: saved from a list, saved again without duplicates, ed
   assert.equal(plan.lines[0].name, "Salario", "income first, then by priority");
   const comida = plan.lines.find((l) => l.name === "Comida");
   assert.deepEqual([comida.actual, comida.categories, comida.priority], ["4500.00", ["Comida"], 2]);
+  assert.deepEqual([comida.used_percent, comida.alert], [5, "ok"], "a line with categories is an envelope");
+  assert.equal(plan.month_closed, false);
+  const envelopes = await data("list_budgets", { month });
+  assert.deepEqual(envelopes.plan_lines.map((l) => l.name), ["Comida"], "the plan's envelopes are listed with the envelopes");
   assert.equal(plan.lines.find((l) => l.name === "Hipoteca").actual, null, "a line without categories is checked off by hand");
 
   // Only what is sent changes; null clears.
@@ -97,15 +101,27 @@ test("the plan of a month: saved from a list, saved again without duplicates, ed
 test("copying a plan: only into an empty month that follows one with a plan", async () => {
   const { tool, data } = await ready();
   const month = dayCR().slice(0, 7);
-  await data("save_plan_lines", { month, lines: [{ name: "Hipoteca", amount: "250000", done: true }, { name: "Salario", kind: "income", amount: "1000000" }] });
+  await data("save_plan_lines", { month, lines: [{ name: "Hipoteca", amount: "250000", done: true }, { name: "Salario", kind: "income", amount: "1000000" }, { name: "Comida", amount: "1000", categories: ["Comida"] }] });
   const next = shift(month, 1);
   assert.equal((await data("get_plan", { month: next })).previous_month_has_plan, true);
   const copied = await data("copy_plan", { month: next });
-  assert.equal(copied.copied, 2);
+  assert.equal(copied.copied, 3);
   const plan = await data("get_plan", { month: next });
   assert.equal(plan.lines.find((l) => l.name === "Hipoteca").done, false, "copied lines start unchecked");
+  assert.equal(plan.lines.find((l) => l.name === "Comida").amount, "1000.00", "without adjust_to_actual the plan is copied as it was");
   assert.match((await tool("copy_plan", { month: next })).content[0].text, /ya tiene plan/);
   assert.match((await tool("copy_plan", { month: shift(month, -5) })).content[0].text, /no tiene plan/);
+});
+
+test("copying a plan adjusted to what was spent: a line that went over starts at its real amount", async () => {
+  const { data } = await ready();
+  const month = dayCR().slice(0, 7);
+  await data("save_plan_lines", { month, lines: [{ name: "Comida", amount: "1000", categories: ["Comida"] }, { name: "Salario", kind: "income", amount: "5" }] });
+  const before = await data("get_plan", { month });
+  assert.deepEqual([before.lines.find((l) => l.name === "Comida").used_percent, before.lines.find((l) => l.name === "Comida").alert], [450, "over"]);
+  await data("copy_plan", { month: shift(month, 1), adjust_to_actual: true });
+  const next = await data("get_plan", { month: shift(month, 1) });
+  assert.deepEqual(next.lines.map((l) => [l.name, l.amount]).sort(), [["Comida", "4500.00"], ["Salario", "5.00"]]);
 });
 
 test("yearly expenses: saved, marked paid like the app's switch, and the monthly set-aside", async () => {

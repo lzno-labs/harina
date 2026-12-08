@@ -92,7 +92,8 @@ test("plan: planned and actual close per currency, line actuals, set-aside and u
     tx({ id: "6", category_id: "sup", amount_minor: 1, occurred_at: "2026-11-30T12:00:00" }),
     tx({ id: "7", kind: "saving", amount_minor: 50000 }),
   ];
-  const st = planStatus(lines, yearly, txs, "2026-12");
+  const mid = new Date("2026-12-15T12:00:00");
+  const st = planStatus(lines, yearly, txs, "2026-12", mid);
   const crc = st.byCurrency.find((c) => c.currency === "CRC");
   assert.equal(crc.plannedIncome, 1000000);
   assert.equal(crc.plannedExpense, 800000);
@@ -110,9 +111,20 @@ test("plan: planned and actual close per currency, line actuals, set-aside and u
   const usd = st.byCurrency.find((c) => c.currency === "USD");
   assert.equal(usd.plannedClose, -5200);
   assert.deepEqual([usd.estimatedClose, usd.level], [-5200, "over"], "a plan that closes below zero is never on track");
-  const ok = planStatus([{ id: "i", month: "2026-12", kind: "income", amount_minor: 800000, currency: "CRC" }, { id: "s", month: "2026-12", kind: "expense", amount_minor: 300000, currency: "CRC", category_ids: '["sup"]' }], [], txs, "2026-12");
+  const ok = planStatus([{ id: "i", month: "2026-12", kind: "income", amount_minor: 800000, currency: "CRC" }, { id: "s", month: "2026-12", kind: "expense", amount_minor: 300000, currency: "CRC", category_ids: '["sup"]' }], [], txs, "2026-12", mid);
   assert.deepEqual([ok.byCurrency[0].estimatedClose, ok.byCurrency[0].level], [1100000 - 300000 - 250000, "ok"], "more income than planned makes up for 250 000 of unplanned spending");
-  assert.equal(planStatus([], [], txs, "2026-12").byCurrency[0].level, "none", "without a plan there is nothing to be on track with");
+  assert.equal(planStatus([], [], txs, "2026-12", mid).byCurrency[0].level, "none", "without a plan there is nothing to be on track with");
+  // Plan lines are the envelopes: «s» used 250 000 of 300 000 (83 %), «f» went over.
+  assert.equal(st.lineStatus.s.level, "warn");
+  assert.deepEqual([st.lineStatus.f.left, st.lineStatus.f.level], [-50000, "over"]);
+  assert.equal(st.lineStatus.c, undefined, "a line without categories is checked off by hand, it has no alert");
+  assert.equal(st.closed, false);
+  // Once the month ended, it closes at what happened: income as it came, each line with
+  // categories at what it reached (250 000 + 150 000), the others at their plan (400 000).
+  const done = planStatus(lines, yearly, txs, "2026-12", new Date("2027-01-05T12:00:00"));
+  const crcDone = done.byCurrency.find((c) => c.currency === "CRC");
+  assert.equal(done.closed, true);
+  assert.deepEqual([crcDone.expectedIncome, crcDone.expectedExpense, crcDone.estimatedClose, crcDone.level], [1100000, 800000, 190000, "ok"]);
   assert.deepEqual(yearlySetAside([{ amount_minor: 70166400, currency: "CRC" }]), { CRC: 5847200 });
 });
 
@@ -121,6 +133,12 @@ test("plan: copying the previous month makes unchecked new rows", () => {
   const copy = copyPlan([{ id: "a", month: "2026-11", kind: "expense", name: "Casa", amount_minor: 1, currency: "CRC", done: 1, category_ids: '["x"]', seq: 9, updated_at: 5 }, { id: "b", month: "2026-10", kind: "expense", name: "Old", amount_minor: 1, currency: "CRC" }], "2026-12", () => `n${++n}`);
   assert.deepEqual(copy, [{ id: "n1", month: "2026-12", kind: "expense", name: "Casa", amount_minor: 1, currency: "CRC", done: false, category_ids: ["x"] }]);
   assert.equal(copyPlan([{ id: "a", month: "2026-12" }], "2027-01", () => "z")[0].month, "2027-01", "across the year end");
+  const adjusted = copyPlan([
+    { id: "a", month: "2026-11", kind: "expense", amount_minor: 100, currency: "CRC" },
+    { id: "b", month: "2026-11", kind: "expense", amount_minor: 100, currency: "CRC" },
+    { id: "i", month: "2026-11", kind: "income", amount_minor: 100, currency: "CRC" },
+  ], "2026-12", () => "z", { a: 150, b: 40, i: 300 });
+  assert.deepEqual(adjusted.map((l) => l.amount_minor), [150, 100, 100], "a line that went over starts at what was spent; income and lines under plan keep their plan");
 });
 
 test("yearly expense: next due month and status across the year", () => {

@@ -420,7 +420,7 @@
       },
       "get_plan": {
         "title": "Plan del mes",
-        "description": "El plan de un mes: cada línea de ingreso o gasto con su monto, prioridad (1 indispensable a 4 opcional), de quién es, categorías, si ya se marcó como hecha y lo gastado de verdad en sus categorías. Trae el cierre por moneda: ingresos y gastos planeados, lo que se aparta para gastos anuales, cierre planeado, lo real y lo gastado fuera del plan. Sin month usa el mes actual; has_plan dice si el mes tiene plan y, si está vacío, previous_month_has_plan dice si el anterior tiene plan para copiar."
+        "description": "El plan de un mes: cada línea de ingreso o gasto con su monto, prioridad (1 indispensable a 4 opcional), de quién es, categorías, si ya se marcó como hecha y lo gastado de verdad en sus categorías. Trae el cierre por moneda: ingresos y gastos planeados, lo que se aparta para gastos anuales, cierre planeado, lo real, lo gastado fuera del plan y estimated_close, el único cierre que muestra la app (on_track: ok, watch, over o none). Cada línea de gasto con categorías funciona como sobre: used_percent y alert (ok, warn al 80 %, over al 100 %). month_closed dice si el mes ya terminó; entonces el cierre es lo que pasó. Sin month usa el mes actual; has_plan dice si el mes tiene plan y, si está vacío, previous_month_has_plan dice si el anterior tiene plan para copiar."
       },
       "list_yearly_expenses": {
         "title": "Gastos anuales",
@@ -428,7 +428,7 @@
       },
       "list_budgets": {
         "title": "Sobres",
-        "description": "Sobres de gasto del mes: límite, categorías, lo gastado, lo que queda, el porcentaje usado y su nivel (ok, cerca del límite o pasado). Sin month usa el mes actual."
+        "description": "Sobres de gasto del mes: límite, categorías, lo gastado, lo que queda, el porcentaje usado y su nivel (ok, cerca del límite o pasado). plan_lines trae las líneas del plan con categorías, que también funcionan como sobres, con used_percent y alert. Sin month usa el mes actual."
       },
       "list_pots": {
         "title": "Ahorros",
@@ -456,7 +456,7 @@
       },
       "copy_plan": {
         "title": "Copiar el plan del mes anterior",
-        "description": "Copia las líneas del plan del mes anterior a un mes que todavía no tiene plan, sin marcar como hechas. Confirma con la persona antes de copiar."
+        "description": "Copia las líneas del plan del mes anterior a un mes que todavía no tiene plan, sin marcar como hechas. Con adjust_to_actual, una línea de gasto que se pasó empieza en lo que de verdad se gastó. Confirma con la persona antes de copiar."
       },
       "save_yearly_expenses": {
         "title": "Guardar gastos anuales",
@@ -464,7 +464,7 @@
       },
       "save_budget": {
         "title": "Guardar sobre",
-        "description": "Crea, cambia o quita un sobre de gasto mensual: nombre, límite, moneda y categorías que cuenta. Se busca por su id o su nombre. Confirma con la persona antes de guardar."
+        "description": "Crea, cambia o quita un sobre de gasto mensual: nombre, límite, moneda y categorías que cuenta. Para un tope nuevo es mejor una línea del plan con categorías (save_plan_lines): avisa igual al 80 % y al 100 % y se copia con el plan. Se busca por su id o su nombre. Confirma con la persona antes de guardar."
       },
       "save_pot": {
         "title": "Guardar ahorro",
@@ -524,6 +524,7 @@
       "sim_lump": "Abono único hoy, por ejemplo 1000000",
       "categories": "Categorías que cuenta, por id o nombre (ver list_categories); una lista vacía las quita",
       "plan_month": "Mes del plan, AAAA-MM",
+      "adjust_to_actual": "true para que cada línea de gasto que se pasó el mes anterior empiece en lo que de verdad se gastó",
       "plan_lines": "Líneas del plan, hasta 100",
       "plan_line": "Id de una línea que ya existe, para cambiarle el nombre o la moneda; sin él se busca por tipo, moneda y nombre",
       "plan_name": "Nombre de la línea, por ejemplo Salario, Hipoteca o Súper",
