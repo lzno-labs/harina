@@ -511,6 +511,7 @@ export const MONEY_WRITE_TOOLS = [
     name: "save_account",
     scope: "harina.write",
     idempotent: true,
+    destructive: true,
     inputSchema: {
       type: "object",
       properties: {
@@ -526,6 +527,8 @@ export const MONEY_WRITE_TOOLS = [
         rate_percent: { type: ["number", "string", "null"], description: t("mcp.params.rate_percent") },
         payment: str("loan_payment"),
         extra_payment: str("loan_extra"),
+        move_to_space: str("move_to_space"),
+        remove: bool("remove_account"),
         space: str("space"),
       },
       additionalProperties: false,
@@ -542,6 +545,13 @@ export const MONEY_WRITE_TOOLS = [
       const name = has(args, "name") ? text(args.name, 100) : existing?.name;
       if (!name) return toolError(t("mcp.errors.name"));
       existing ??= findRow(accounts, name, space);
+      if (args.remove === true) {
+        if (!existing) return toolError(accountError(accounts));
+        const r = await saveSingle(db, who, "accounts", { ...editable(existing), deleted: true });
+        // As in the app, its movements stay in the history.
+        const used = (await db.first("SELECT COUNT(*) AS n FROM transactions WHERE deleted = 0 AND space_id = ? AND account_id = ?", [existing.space_id, existing.id])).n;
+        return r.error ?? result({ removed: { id: existing.id, name: existing.name, movements_kept: used } });
+      }
       const row = existing ? editable(existing) : { ...newRow(space), kind: "account" };
       row.name = args.account ? name : (existing?.name ?? name);
       if (has(args, "kind")) {
@@ -581,6 +591,19 @@ export const MONEY_WRITE_TOOLS = [
       if (row.kind === "loan") row.card = null;
       if (row.kind !== "card") Object.assign(row, { closing_day: null, due_day: null });
       if (row.kind !== "loan") Object.assign(row, { currency: null, rate_bp: null, payment_minor: null, extra_minor: null });
+      // Moving an account to another space, as the app does: the same id in the new space and a
+      // tombstone in the old one.
+      if (has(args, "move_to_space")) {
+        const to = findSpace(who, args.move_to_space);
+        if (!to) return toolError(spaceError(who));
+        if (existing && to !== existing.space_id) {
+          row.space_id = to;
+          const { saved, refused } = await save(db, who, "accounts", [{ ...editable(existing), deleted: true }, row]);
+          if (refused.has(row.id)) return toolError(refused.get(row.id));
+          return result({ updated: accountOut(saved.get(row.id) ?? row) });
+        }
+        row.space_id = to;
+      }
       const r = await saveSingle(db, who, "accounts", row);
       if (r.error) return r.error;
       return result({ [existing ? "updated" : "created"]: accountOut(r.row) });
@@ -730,6 +753,7 @@ export const MONEY_WRITE_TOOLS = [
     name: "save_pot",
     scope: "harina.write",
     idempotent: true,
+    destructive: true,
     inputSchema: {
       type: "object",
       properties: {
@@ -739,6 +763,9 @@ export const MONEY_WRITE_TOOLS = [
         goal: str("pot_goal"),
         goal_date: str("pot_goal_date"),
         account: str("pot_account"),
+        balance: str("pot_balance"),
+        balance_date: str("pot_balance_date"),
+        remove: bool("remove_pot"),
         space: str("space"),
       },
       additionalProperties: false,
@@ -755,6 +782,13 @@ export const MONEY_WRITE_TOOLS = [
       const name = has(args, "name") ? text(args.name, 100) : existing?.name;
       if (!name) return toolError(t("mcp.errors.name"));
       existing ??= findRow(c.pots, name, space);
+      if (args.remove === true) {
+        if (!existing) return toolError(t("mcp.errors.notFoundItem"));
+        const r = await saveSingle(db, who, "pots", { ...editable(existing), deleted: true });
+        // As in the app, its movements stay in the history.
+        const used = c.transactions.filter((tx) => tx.pot_id === existing.id).length;
+        return r.error ?? result({ removed: { id: existing.id, name: existing.name, movements_kept: used } });
+      }
       const row = existing ? editable(existing) : newRow(space);
       row.name = args.pot ? name : (existing?.name ?? name);
       const currency = currencyOf(args.currency, existing?.currency ?? cfg.defaultCurrency);
@@ -779,9 +813,42 @@ export const MONEY_WRITE_TOOLS = [
           row.account_id = a.id;
         }
       }
+      let target = null;
+      if (has(args, "balance")) {
+        target = amountOf(args.balance, currency, { zero: true });
+        if (target === null) return toolError(t("mcp.errors.amount"));
+      }
+      let when = new Date();
+      if (has(args, "balance_date")) {
+        if (!isDay(args.balance_date)) return toolError(t("mcp.errors.date"));
+        when = new Date(`${args.balance_date}T12:00:00Z`);
+      }
       const r = await saveSingle(db, who, "pots", row);
       if (r.error) return r.error;
-      return result({ [existing ? "updated" : "created"]: potOut(r.row, c.txs, c.accs, c.month) });
+      // The app keeps a pot's balance as its deposits and withdrawals, so a new balance is one
+      // movement for the difference, as if the person had deposited or withdrawn it.
+      let adjustment = null;
+      if (target !== null) {
+        const diff = target - potBalance(r.row, c.transactions).balance;
+        if (diff) {
+          const tx = {
+            ...newRow(r.row.space_id),
+            kind: diff > 0 ? "saving" : "withdrawal",
+            amount_minor: Math.abs(diff),
+            currency: r.row.currency,
+            pot_id: r.row.id,
+            merchant: r.row.name,
+            note: t("mcp.potAdjustment"),
+            source: "manual",
+            occurred_at: when.toISOString(),
+          };
+          const m = await saveSingle(db, who, "transactions", tx);
+          if (m.error) return m.error;
+          c.txs.push(...localTxs([m.row], cfg.timeZone));
+          adjustment = { id: m.row.id, kind: m.row.kind, amount: money(m.row.amount_minor, m.row.currency), date: m.row.occurred_at };
+        }
+      }
+      return result({ [existing ? "updated" : "created"]: potOut(r.row, c.txs, c.accs, c.month), ...(target !== null ? { balance_movement: adjustment } : {}) });
     },
   },
   {

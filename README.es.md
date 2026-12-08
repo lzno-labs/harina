@@ -41,7 +41,7 @@ Harina es un servidor MCP remoto en `https://<tu harina>/mcp`, con su propio OAu
 - **ChatGPT**: Plugins, «Add custom MCP server», pega la dirección.
 - **Claude Code** / **Gemini CLI**: agrega un servidor MCP HTTP con la misma dirección; abren el navegador para entrar.
 
-Eliges «ver» (resumen, movimientos, fijos, por revisar, categorías, cuentas, plan del mes, gastos anuales, sobres, ahorros y recordatorios) y, si quieres, «anotar, categorizar y planear». Nunca puede borrar movimientos ni cambiar sus montos. Las conexiones se ven y se quitan en Ajustes. Diseño: [`docs/design/mcp.md`](docs/design/mcp.md) y [ADR 0004](docs/adr/0004-oauth-and-mcp.md) (en inglés).
+Eliges «ver» (resumen, movimientos, fijos, por revisar, categorías, cuentas, plan del mes, gastos anuales, sobres, ahorros y recordatorios) y, si quieres, «anotar, cambiar, borrar y planear»: lo mismo que haces en la app, y al asistente se le pide mostrarte qué va a cambiar o borrar y esperar tu sí. Las conexiones se ven y se quitan en Ajustes. Diseño: [`docs/design/mcp.md`](docs/design/mcp.md) y [ADR 0004](docs/adr/0004-oauth-and-mcp.md) (en inglés).
 
 **Planea tu plata desde el chat.** Todo el plan de la app funciona también desde tu asistente: «pásale a Harina el plan de diciembre de esta hoja», «mi Visa corta el 30 y se paga el 10», «el marchamo es en diciembre», «¿qué tengo que pagar esta semana?», «¿qué pasa si abono 50 000 extra a la hipoteca?». Te muestra lo que va a guardar y espera tu sí; guardar lo mismo dos veces nunca lo duplica. Diseño: [`docs/design/mcp-everything.md`](docs/design/mcp-everything.md) (en inglés).
 

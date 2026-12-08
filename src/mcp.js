@@ -4,10 +4,11 @@
 import { decide as decideCategory, detectRecurring, merchantKey, projectMonth, calibrate, trainCategoryModel } from "../public/insights.js";
 import { formatMinor } from "./export.js";
 import {
-  accountError, accountOut, balancesOf, categoryError, categoryName, dayIn, findAccount, findCategory, findSpace, loadData, localNow, localTxs, MAX_BATCH,
+  accountError, accountOut, balancesOf, categoryError, categoryName, dayIn, findAccount, findCategory, findRow, findSpace, loadData, localNow, localTxs, MAX_BATCH,
   parseWhen, result, signed, spaceError, spaceOut, spacesFor, str, t, toolError, txOut,
 } from "./mcp-common.js";
 import { accountDetail, MONEY_READ_TOOLS, MONEY_WRITE_TOOLS } from "./mcp-money.js";
+import { categoryOut, checkPot, KINDS, RECORD_WRITE_TOOLS } from "./mcp-records.js";
 import { verifyAccessToken } from "./oauth.js";
 import { DEFAULT_DAYS, IMPORT_KEY, importId, importKeys, LineError, maskCard, MAX_DAYS, MAX_LINES, normalizeLines, reconcile } from "./statements.js";
 import { push, ValidationError } from "./sync.js";
@@ -16,7 +17,7 @@ import { parseAmount } from "../public/money.js";
 export const MODERN_VERSIONS = ["2026-07-28"];
 export const LEGACY_VERSIONS = ["2025-11-25", "2025-06-18", "2025-03-26"];
 const VERSION_KEY = "io.modelcontextprotocol/protocolVersion";
-const SERVER_INFO = { name: "harina", version: "1.5.0" };
+const SERVER_INFO = { name: "harina", version: "1.6.0" };
 
 class RpcError extends Error {
   constructor(code, message, data, status = 200) {
@@ -38,8 +39,17 @@ async function importedRows(db, spaces) {
 }
 
 /** Checks one movement to add and builds its row, or returns { error } for the person. */
-function buildTransaction(args, { cfg, who, categories, accounts }) {
-  const currency = args.currency ?? cfg.defaultCurrency;
+function buildTransaction(args, { cfg, who, categories, accounts, pots }) {
+  const kind = args.kind ?? "expense";
+  if (!KINDS.includes(kind)) return { error: t("mcp.errors.kind") };
+  // A saving or a withdrawal goes to a pot, in the pot's space and currency, as the app does.
+  let pot = null;
+  if (args.pot) {
+    const named = args.space ? findSpace(who, args.space) : null;
+    pot = findRow(named ? pots.filter((p) => p.space_id === named) : pots, args.pot, named ?? who.personal);
+    if (!pot) return { error: pots.length ? `${t("mcp.errors.pot")} ${pots.map((p) => p.name).join(", ")}` : t("mcp.errors.noPots") };
+  }
+  const currency = args.currency ?? (pot && kind !== "income" ? pot.currency : cfg.defaultCurrency);
   if (currency !== "CRC" && currency !== "USD") return { error: t("mcp.errors.currency") };
   const minor = parseAmount(String(args.amount ?? ""), currency);
   if (minor === null || minor <= 0) return { error: t("mcp.errors.amount") };
@@ -53,13 +63,12 @@ function buildTransaction(args, { cfg, who, categories, accounts }) {
     account = findAccount(accounts, args.account);
     if (!account) return { error: accountError(accounts) };
   }
-  const space = findSpace(who, args.space);
+  const space = args.space || !pot ? findSpace(who, args.space) : pot.space_id;
   if (!space) return { error: spaceError(who) };
   const when = parseWhen(args.date);
   if (!when) return { error: t("mcp.errors.date") };
-  const kind = args.kind ?? "expense";
-  if (kind !== "expense" && kind !== "income") return { error: t("mcp.errors.invalid") };
   const text = (v, max) => (typeof v === "string" && v.trim() ? v.trim().slice(0, max) : null);
+  const moving = kind === "saving" || kind === "withdrawal";
   const tx = {
     id: args.import_key ? importId(args.import_key) : crypto.randomUUID(),
     space_id: space,
@@ -68,14 +77,18 @@ function buildTransaction(args, { cfg, who, categories, accounts }) {
     currency,
     category_id: category?.id ?? null,
     account_id: account?.id ?? null,
-    merchant: text(args.merchant, 200),
+    pot_id: pot?.id ?? null,
+    merchant: text(args.merchant, 200) ?? (moving ? pot?.name ?? null : null),
     note: text(args.note, 1000),
     card: maskCard(args.card),
     source: "manual",
     occurred_at: when.toISOString(),
     updated_at: Date.now(),
   };
-  return { tx, category };
+  const potCheck = checkPot(tx, pot);
+  if (potCheck.error) return potCheck;
+  if (moving) tx.category_id = null;
+  return { tx, category: moving ? null : category, pot };
 }
 
 
@@ -92,9 +105,12 @@ const BASE_TOOLS = [
       const recurring = detectRecurring(transactions, new Date());
       const byCurrency = {};
       for (const tx of inMonth) {
-        const cur = (byCurrency[tx.currency] ??= { spent: 0, income: 0, byCategory: {} });
+        const cur = (byCurrency[tx.currency] ??= { spent: 0, income: 0, saved: 0, withdrawn: 0, fromSavings: 0, byCategory: {} });
         if (tx.kind === "income") cur.income += tx.amount_minor;
+        else if (tx.kind === "saving") cur.saved += tx.amount_minor;
+        else if (tx.kind === "withdrawal") cur.withdrawn += tx.amount_minor;
         else {
+          if (tx.pot_id) cur.fromSavings += tx.amount_minor;
           cur.spent += tx.amount_minor;
           const name = categoryName(cats.get(tx.category_id)) ?? t("categories.uncategorized");
           cur.byCategory[name] = (cur.byCategory[name] ?? 0) + tx.amount_minor;
@@ -112,6 +128,10 @@ const BASE_TOOLS = [
             .sort((a, b) => b[1] - a[1])
             .map(([category, amount]) => ({ category, amount: formatMinor(amount, currency) })),
           projected_month_end_spending: projection ? formatMinor(projection.projected, currency) : null,
+          // Moving money into or out of a savings pot is not spending; an expense paid from one is.
+          moved_to_savings: formatMinor(v.saved, currency),
+          taken_from_savings: formatMinor(v.withdrawn, currency),
+          spent_from_savings: formatMinor(v.fromSavings, currency),
         };
       });
       const pending = transactions.filter((tx) => tx.needs_review || (tx.kind === "expense" && !tx.category_id)).length;
@@ -128,18 +148,25 @@ const BASE_TOOLS = [
         from: str("from", { pattern: "^\\d{4}-\\d{2}-\\d{2}$" }),
         to: str("to", { pattern: "^\\d{4}-\\d{2}-\\d{2}$" }),
         category: str("category"),
-        kind: str("kind", { enum: ["expense", "income"] }),
+        kind: str("kind_any", { enum: KINDS }),
+        account: str("account"),
+        pot: str("pot_filter"),
         limit: { type: "integer", minimum: 1, maximum: 100, description: t("mcp.params.limit") },
       },
       additionalProperties: false,
     },
     async run({ db, cfg, who }, args) {
-      const { transactions, categories, accounts } = await loadData(db, who);
+      const { transactions, categories, accounts, pots } = await loadData(db, who, ["pots"]);
       const cats = new Map(categories.map((c) => [c.id, c]));
       const accs = new Map(accounts.map((a) => [a.id, a]));
+      const potMap = new Map(pots.map((p) => [p.id, p]));
       const q = merchantKey(args.query);
       const cat = args.category ? findCategory(categories, args.category) : null;
       if (args.category && !cat) return toolError(categoryError(categories));
+      const acc = args.account ? findAccount(accounts, args.account) : null;
+      if (args.account && !acc) return toolError(accountError(accounts));
+      const pot = args.pot ? findRow(pots, args.pot, who.personal) : null;
+      if (args.pot && !pot) return toolError(pots.length ? `${t("mcp.errors.pot")} ${pots.map((p) => p.name).join(", ")}` : t("mcp.errors.noPots"));
       const limit = Math.min(Math.max(Number(args.limit) || 30, 1), 100);
       const list = transactions
         .filter((tx) => {
@@ -148,11 +175,13 @@ const BASE_TOOLS = [
           if (args.to && day > args.to) return false;
           if (args.kind && tx.kind !== args.kind) return false;
           if (cat && tx.category_id !== cat.id) return false;
+          if (acc && tx.account_id !== acc.id) return false;
+          if (pot && tx.pot_id !== pot.id) return false;
           if (q && !merchantKey(`${tx.merchant ?? ""} ${tx.note ?? ""} ${categoryName(cats.get(tx.category_id)) ?? ""}`).includes(q)) return false;
           return true;
         })
         .sort((a, b) => (a.occurred_at < b.occurred_at ? 1 : -1));
-      return result({ total: list.length, transactions: list.slice(0, limit).map((tx) => txOut(tx, cats, accs)) });
+      return result({ total: list.length, transactions: list.slice(0, limit).map((tx) => txOut(tx, cats, accs, potMap)) });
     },
   },
   {
@@ -204,7 +233,7 @@ const BASE_TOOLS = [
     inputSchema: { type: "object", properties: {}, additionalProperties: false },
     async run({ db, who }) {
       const { categories } = await loadData(db, who);
-      return result({ categories: categories.map((c) => ({ id: c.id, name: categoryName(c), emoji: c.icon ?? null })) });
+      return result({ categories: categories.map(categoryOut) });
     },
   },
   {
@@ -327,29 +356,30 @@ const BASE_TOOLS = [
       properties: {
         amount: str("amount"),
         currency: str("currency", { enum: ["CRC", "USD"] }),
-        kind: str("kind", { enum: ["expense", "income"] }),
+        kind: str("kind_any", { enum: KINDS }),
         merchant: str("merchant"),
         category: str("category"),
         date: str("date"),
         note: str("note"),
         account: str("account"),
+        pot: str("pot"),
         space: str("space"),
       },
       required: ["amount"],
       additionalProperties: false,
     },
     async run({ db, cfg, who }, args) {
-      const { categories, accounts } = await loadData(db, who);
-      const built = buildTransaction(args, { cfg, who, categories, accounts });
+      const { categories, accounts, pots } = await loadData(db, who, ["pots"]);
+      const built = buildTransaction(args, { cfg, who, categories, accounts, pots });
       if (built.error) return toolError(built.error);
-      const { tx, category } = built;
+      const { tx, category, pot } = built;
       try {
         await push(db, { transactions: [tx] }, who);
       } catch (e) {
         if (e instanceof ValidationError) return toolError(`${t("mcp.errors.invalid")} ${e.detail ?? ""}`.trim());
         throw e;
       }
-      return result({ added: { id: tx.id, amount: formatMinor(tx.amount_minor, tx.currency), currency: tx.currency, kind: tx.kind, category: categoryName(category), date: tx.occurred_at } });
+      return result({ added: { id: tx.id, amount: formatMinor(tx.amount_minor, tx.currency), currency: tx.currency, kind: tx.kind, category: categoryName(category), pot: pot?.name ?? null, date: tx.occurred_at } });
     },
   },
   {
@@ -368,12 +398,13 @@ const BASE_TOOLS = [
             properties: {
               amount: str("amount"),
               currency: str("currency", { enum: ["CRC", "USD"] }),
-              kind: str("kind", { enum: ["expense", "income"] }),
+              kind: str("kind_any", { enum: KINDS }),
               merchant: str("merchant"),
               category: str("category"),
               date: str("date"),
               note: str("note"),
               account: str("account"),
+              pot: str("pot"),
               card: str("line_card"),
               import_key: str("import_key", { pattern: "^[a-f0-9]{40}$" }),
             },
@@ -392,7 +423,7 @@ const BASE_TOOLS = [
       if (list.length > MAX_BATCH) return toolError(t("mcp.errors.tooManyTransactions"));
       const space = findSpace(who, args.space);
       if (!space) return toolError(spaceError(who));
-      const { categories, accounts } = await loadData(db, who);
+      const { categories, accounts, pots } = await loadData(db, who, ["pots"]);
       const imported = await importedRows(db, [space]);
       const added = [];
       const skipped = [];
@@ -411,7 +442,7 @@ const BASE_TOOLS = [
           if (keysInCall.has(item.import_key)) return skipped.push({ index, id: importId(item.import_key), reason: "repeated_in_call" });
           keysInCall.add(item.import_key);
         }
-        const built = buildTransaction({ ...item, space }, { cfg, who, categories, accounts });
+        const built = buildTransaction({ ...item, space }, { cfg, who, categories, accounts, pots });
         if (built.error) return errors.push({ index, error: built.error });
         rows.push({ index, ...built });
       });
@@ -431,6 +462,7 @@ const BASE_TOOLS = [
               kind: r.tx.kind,
               merchant: r.tx.merchant,
               category: categoryName(r.category),
+              pot: r.pot?.name ?? null,
             });
           }
         }
@@ -440,7 +472,7 @@ const BASE_TOOLS = [
     },
   },
   {
-    // The only edit to an account: its balance from a statement. Movements' amounts still cannot change.
+    // An account's balance from a statement; the rest of the account is edited with save_account.
     name: "set_account_balance",
     scope: "harina.write",
     inputSchema: {
@@ -515,6 +547,7 @@ export const TOOLS = [
   ...BASE_TOOLS.slice(0, at("list_accounts") + 1),
   ...MONEY_READ_TOOLS,
   ...BASE_TOOLS.slice(at("list_accounts") + 1),
+  ...RECORD_WRITE_TOOLS,
   ...MONEY_WRITE_TOOLS,
 ];
 

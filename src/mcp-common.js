@@ -113,7 +113,7 @@ export function categoryNames(ids, cats) {
     .filter(Boolean);
 }
 
-export function txOut(tx, cats, accounts) {
+export function txOut(tx, cats, accounts, pots = new Map()) {
   const c = cats.get(tx.category_id);
   return {
     id: tx.id,
@@ -127,9 +127,12 @@ export function txOut(tx, cats, accounts) {
     category_set_automatically: tx.category_auto === 1,
     account: accounts.get(tx.account_id)?.name ?? null,
     card: tx.card ?? null,
+    pot: tx.pot_id ? (pots.get(tx.pot_id)?.name ?? null) : null,
+    pot_id: tx.pot_id ?? null,
     note: tx.note,
     source: tx.source,
     needs_review: Boolean(tx.needs_review) || (tx.kind === "expense" && !tx.category_id),
+    space_id: tx.space_id,
   };
 }
 
