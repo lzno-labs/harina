@@ -211,3 +211,15 @@ test("a read-only connection can read the plan but not save it", async () => {
   const r = await rpc("tools/call", { name: "save_plan_lines", arguments: { month: "2026-12", lines: [{ name: "x", amount: "1" }] } });
   assert.equal(r.status, 403);
 });
+
+test("with a shared space, each category is listed once", async () => {
+  // Regression: the personal space and "Casa" both have the suggested categories, with the same ids.
+  const { call, login, data } = await ready();
+  const casa = await call("/api/spaces", { method: "POST", headers: await login(), body: { name: "Casa" } });
+  assert.equal(casa.status, 200);
+  const list = (await data("list_categories")).categories;
+  assert.equal(list.length, new Set(list.map((c) => c.id)).size);
+  assert.equal(list.filter((c) => c.name === "Comida").length, 1);
+  const budget = await data("save_budget", { name: "Comida", amount: "10000", categories: ["Comida"], space: "Casa" });
+  assert.deepEqual(budget.created.categories, ["Comida"]);
+});

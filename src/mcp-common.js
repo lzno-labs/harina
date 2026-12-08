@@ -30,7 +30,19 @@ export async function loadData(db, who, extra = []) {
   const w = `space_id IN (${who.spaces.map(() => "?").join(",")})`;
   const tables = [...BASE_TABLES, ...extra];
   const rows = await Promise.all(tables.map((table) => db.all(`SELECT * FROM ${table} WHERE deleted = 0 AND ${w}`, who.spaces)));
-  return Object.fromEntries(tables.map((table, i) => [table, rows[i]]));
+  const data = Object.fromEntries(tables.map((table, i) => [table, rows[i]]));
+  data.categories = oneById(data.categories, who.personal);
+  return data;
+}
+
+/**
+ * Categories with the same id in two spaces are one category for the person (the suggested ones
+ * converge by id, docs/adr/0006-people-and-spaces.md): each id once, the personal space's first.
+ */
+function oneById(categories, personal) {
+  const byId = new Map();
+  for (const c of categories) if (!byId.has(c.id) || c.space_id === personal) byId.set(c.id, c);
+  return [...byId.values()];
 }
 
 // ---------- names and lookups ----------
