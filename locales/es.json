@@ -390,7 +390,7 @@
       },
       "get_plan": {
         "title": "Plan del mes",
-        "description": "El plan de un mes: cada línea de ingreso o gasto con su monto, prioridad (1 indispensable a 4 opcional), de quién es, categorías, si ya se marcó como hecha y lo gastado de verdad en sus categorías. Trae el cierre por moneda: ingresos y gastos planeados, lo que se aparta para gastos anuales, cierre planeado, lo real y lo gastado fuera del plan. Sin month usa el mes actual; si el mes está vacío, dice si el anterior tiene plan para copiar."
+        "description": "El plan de un mes: cada línea de ingreso o gasto con su monto, prioridad (1 indispensable a 4 opcional), de quién es, categorías, si ya se marcó como hecha y lo gastado de verdad en sus categorías. Trae el cierre por moneda: ingresos y gastos planeados, lo que se aparta para gastos anuales, cierre planeado, lo real y lo gastado fuera del plan. Sin month usa el mes actual; has_plan dice si el mes tiene plan y, si está vacío, previous_month_has_plan dice si el anterior tiene plan para copiar."
       },
       "list_yearly_expenses": {
         "title": "Gastos anuales",
@@ -550,7 +550,10 @@
       "noPlanToCopy": "El mes anterior no tiene plan para copiar.",
       "categoriesRequired": "Un sobre necesita al menos una categoría.",
       "potCurrency": "Ese ahorro ya tiene movimientos, así que su moneda no se puede cambiar.",
-      "loanData": "Al préstamo le falta el saldo o la cuota; guárdalos con set_account_balance y save_account."
+      "loanData": "Al préstamo le falta el saldo o la cuota; guárdalos con set_account_balance y save_account.",
+      "noAccounts": "No tienes cuentas todavía; créalas con save_account.",
+      "noLoans": "No tienes préstamos; crea uno con save_account y kind loan.",
+      "notLoan": "Esa cuenta no es un préstamo. Los préstamos son:"
     }
   },
   "connect": {

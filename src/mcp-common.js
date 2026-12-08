@@ -80,14 +80,16 @@ export function findRow(rows, value, space) {
 export function findSpace(who, value) {
   if (value === undefined || value === null || value === "") return who.personal;
   const k = merchantKey(String(value));
-  return who.list.find((s) => s.id === value || (s.name && merchantKey(s.name) === k))?.id ?? null;
+  return who.list.find((s) => s.id === value || (spaceName(s) && merchantKey(spaceName(s)) === k))?.id ?? null;
 }
 
-export const spaceOut = (s) => ({ id: s.id, name: s.name ?? null, kind: s.kind });
+/** A space for the assistant; the personal one has no name of its own, so it gets the app's. */
+export const spaceName = (s) => s.name ?? (s.kind === "personal" ? t("spaces.personal") : null);
+export const spaceOut = (s) => ({ id: s.id, name: spaceName(s), kind: s.kind });
 
 export const categoryError = (categories) => `${t("mcp.errors.category")} ${categories.map(categoryName).join(", ")}`;
-export const accountError = (accounts) => `${t("mcp.errors.account")} ${accounts.map((a) => a.name).join(", ") || "-"}`;
-export const spaceError = (who) => `${t("mcp.errors.space")} ${who.list.map((s) => s.name ?? s.id).join(", ")}`;
+export const accountError = (accounts) => (accounts.length ? `${t("mcp.errors.account")} ${accounts.map((a) => a.name).join(", ")}` : t("mcp.errors.noAccounts"));
+export const spaceError = (who) => `${t("mcp.errors.space")} ${who.list.map((s) => spaceName(s) ?? s.id).join(", ")}`;
 
 /** Category ids from a list of ids or names; { error } names the person's categories. */
 export function categoryIds(categories, list) {

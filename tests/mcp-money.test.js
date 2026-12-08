@@ -223,3 +223,21 @@ test("with a shared space, each category is listed once", async () => {
   const budget = await data("save_budget", { name: "Comida", amount: "10000", categories: ["Comida"], space: "Casa" });
   assert.deepEqual(budget.created.categories, ["Comida"]);
 });
+
+test("clear answers: whether a month has a plan, the personal space's name, and loans", async () => {
+  const { tool, data } = await ready();
+  const month = dayCR().slice(0, 7);
+  assert.equal((await data("get_plan", { month })).has_plan, false);
+  await data("save_plan_lines", { month, lines: [{ name: "Hipoteca", amount: "250000" }] });
+  assert.equal((await data("get_plan", { month })).has_plan, true);
+
+  const spaces = (await data("list_accounts")).spaces;
+  assert.equal(spaces.find((s) => s.kind === "personal").name, "Personal");
+  assert.equal((await data("save_budget", { name: "Comida", amount: "1000", categories: ["Comida"], space: "personal" })).created.name, "Comida");
+
+  assert.match((await tool("simulate_loan_payment", { account: "Hipoteca" })).content[0].text, /No tienes préstamos/);
+  await data("save_account", { name: "BAC Visa", kind: "card" });
+  await data("save_account", { name: "Casa BCR", kind: "loan", payment: "250000" });
+  assert.match((await tool("simulate_loan_payment", { account: "BAC Visa" })).content[0].text, /no es un préstamo.*Casa BCR/);
+  assert.match((await tool("simulate_loan_payment", { account: "Nada" })).content[0].text, /No existe esa cuenta.*Casa BCR/);
+});
