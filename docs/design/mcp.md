@@ -42,6 +42,8 @@ Titles and descriptions come from `locales/es.json` (they are visible in the ass
 | `add_transactions` | write | Adds up to 100 movements at once, idempotent with the statement's `import_key` (1.3). |
 | `set_account_balance` | write | Sets an account's balance per currency from a statement, with its date (1.4). The only edit to an account; movements are not touched. |
 | `categorize_transaction` | write | Sets the category of a movement (records a correction if it was automatic). |
+| `get_plan`, `list_yearly_expenses`, `list_budgets`, `list_pots`, `list_reminders`, `get_upcoming`, `simulate_loan_payment` | read | The monthly plan, yearly expenses, envelopes, savings, reminders, what is due soon and loan scenarios (1.5, [mcp-everything.md](mcp-everything.md)). Since 1.5 `list_accounts` also returns each card's cycle and each loan's projection. |
+| `save_account`, `save_plan_lines`, `copy_plan`, `save_yearly_expenses`, `save_budget`, `save_pot`, `save_reminder` | write | Create and update the plan, accounts, yearly expenses, envelopes, savings and reminders; saved by id or name, so a retry never duplicates (1.5, [mcp-everything.md](mcp-everything.md)). |
 
 Tools are listed according to the granted scopes; read tools are marked `readOnlyHint`.
 

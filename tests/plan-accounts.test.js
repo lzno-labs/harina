@@ -64,6 +64,13 @@ test("plan lines, yearly expenses and the new account fields sync, validate and 
   assert.deepEqual(exported.plan_lines.find((l) => l.id === "l2").category_ids, ["default-groceries"]);
   assert.equal(exported.yearly_expenses[0].name, "Marchamo");
   assert.deepEqual(exported.accounts.find((a) => a.id === "casa").balances, { CRC: 3606000000 });
+
+  // Regression: deleting a checked-off plan line failed, because a tombstone set `done` (NOT NULL) to null.
+  const l1 = mine.records.plan_lines.find((l) => l.id === "l1");
+  assert.equal((await push(ana.headers, { plan_lines: [{ ...l1, done: 1, updated_at: now + 3 }] })).status, 200);
+  const deleted = await push(ana.headers, { plan_lines: [{ ...l1, deleted: true, updated_at: now + 4 }] });
+  assert.equal(deleted.status, 200, await deleted.clone().text());
+  assert.equal((await deleted.json()).records.plan_lines[0].deleted, 1);
 });
 
 test("plan: planned and actual close per currency, line actuals, set-aside and unplanned spending", () => {

@@ -2,20 +2,21 @@
 // no sessions. Serves clients on protocol 2026-07-28 (server/discover, version in _meta) and older
 // clients that still open with initialize.
 import { decide as decideCategory, detectRecurring, merchantKey, projectMonth, calibrate, trainCategoryModel } from "../public/insights.js";
-import { parseAmount } from "../public/money.js";
 import { formatMinor } from "./export.js";
-import { lookup } from "./locales.js";
+import {
+  accountError, accountOut, balancesOf, categoryError, categoryName, dayIn, findAccount, findCategory, findSpace, loadData, localNow, localTxs, MAX_BATCH,
+  parseWhen, result, signed, spaceError, spaceOut, spacesFor, str, t, toolError, txOut,
+} from "./mcp-common.js";
+import { accountDetail, MONEY_READ_TOOLS, MONEY_WRITE_TOOLS } from "./mcp-money.js";
 import { verifyAccessToken } from "./oauth.js";
-import { spacesOf } from "./people.js";
 import { DEFAULT_DAYS, IMPORT_KEY, importId, importKeys, LineError, maskCard, MAX_DAYS, MAX_LINES, normalizeLines, reconcile } from "./statements.js";
 import { push, ValidationError } from "./sync.js";
+import { parseAmount } from "../public/money.js";
 
 export const MODERN_VERSIONS = ["2026-07-28"];
 export const LEGACY_VERSIONS = ["2025-11-25", "2025-06-18", "2025-03-26"];
 const VERSION_KEY = "io.modelcontextprotocol/protocolVersion";
-const SERVER_INFO = { name: "harina", version: "1.4.0" };
-const LANG = "es";
-const t = (key) => lookup(LANG, key);
+const SERVER_INFO = { name: "harina", version: "1.5.0" };
 
 class RpcError extends Error {
   constructor(code, message, data, status = 200) {
@@ -26,111 +27,7 @@ class RpcError extends Error {
   }
 }
 
-// ---------- data helpers ----------
-
-async function spacesFor(db, userId) {
-  const s = await spacesOf(db, userId);
-  return { spaces: s.ids, personal: s.personal, list: s.list, userId };
-}
-
-/** Rows of the connected person's spaces only (docs/adr/0006-people-and-spaces.md). */
-async function loadData(db, who) {
-  const w = `space_id IN (${who.spaces.map(() => "?").join(",")})`;
-  const [transactions, categories, accounts] = await Promise.all([
-    db.all(`SELECT * FROM transactions WHERE deleted = 0 AND ${w}`, who.spaces),
-    db.all(`SELECT * FROM categories WHERE deleted = 0 AND ${w}`, who.spaces),
-    db.all(`SELECT * FROM accounts WHERE deleted = 0 AND ${w}`, who.spaces),
-  ]);
-  return { transactions, categories, accounts };
-}
-
-const signed = (minor, currency) => `${minor < 0 ? "-" : ""}${formatMinor(Math.abs(minor), currency)}`;
-
-const categoryName = (c) => (c ? c.name || lookup(LANG, `categories.default.${c.key}`) || c.key : null);
-
-function dayIn(tz, iso) {
-  return new Intl.DateTimeFormat("en-CA", { timeZone: tz, year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date(iso));
-}
-
-function txOut(tx, cats, accounts) {
-  const c = cats.get(tx.category_id);
-  return {
-    id: tx.id,
-    date: tx.occurred_at,
-    kind: tx.kind,
-    amount: formatMinor(tx.amount_minor, tx.currency),
-    currency: tx.currency,
-    merchant: tx.merchant,
-    category: categoryName(c),
-    category_id: tx.category_id,
-    category_set_automatically: tx.category_auto === 1,
-    account: accounts.get(tx.account_id)?.name ?? null,
-    card: tx.card ?? null,
-    note: tx.note,
-    source: tx.source,
-    needs_review: Boolean(tx.needs_review) || (tx.kind === "expense" && !tx.category_id),
-  };
-}
-
-function findCategory(categories, value) {
-  if (typeof value !== "string" || !value.trim()) return null;
-  const byId = categories.find((c) => c.id === value);
-  if (byId) return byId;
-  const k = merchantKey(value);
-  return categories.find((c) => merchantKey(categoryName(c)) === k) ?? null;
-}
-
-function findAccount(accounts, value) {
-  if (typeof value !== "string" || !value.trim()) return null;
-  const byId = accounts.find((a) => a.id === value);
-  if (byId) return byId;
-  const k = merchantKey(value);
-  return accounts.find((a) => merchantKey(a.name) === k) ?? accounts.find((a) => a.card && merchantKey(a.card) === k) ?? null;
-}
-
-/** The space a write goes to: its id or name, or the person's personal space. */
-function findSpace(who, value) {
-  if (value === undefined || value === null || value === "") return who.personal;
-  const k = merchantKey(String(value));
-  return who.list.find((s) => s.id === value || (s.name && merchantKey(s.name) === k))?.id ?? null;
-}
-
-const spaceOut = (s) => ({ id: s.id, name: s.name ?? null, kind: s.kind });
-
-const balancesOf = (a) => (a.balances ? JSON.parse(a.balances) : {});
-
-/** An account with its 2.3 fields (docs/design/plan-accounts-debts.md); amounts as decimal text. */
-function accountOut(a) {
-  const balances = Object.fromEntries(Object.entries(balancesOf(a)).map(([c, v]) => [c, formatMinor(v, c)]));
-  const out = { id: a.id, name: a.name, card: a.card ?? null, space_id: a.space_id, kind: a.kind ?? null, owner: a.owner ?? null, note: a.note ?? null, balances, balance_on: a.balance_on ?? null };
-  if (a.kind === "card") Object.assign(out, { closing_day: a.closing_day ?? null, due_day: a.due_day ?? null });
-  if (a.kind === "loan") {
-    Object.assign(out, {
-      currency: a.currency ?? null,
-      rate_percent: a.rate_bp === null || a.rate_bp === undefined ? null : a.rate_bp / 100,
-      payment: a.payment_minor && a.currency ? formatMinor(a.payment_minor, a.currency) : null,
-      extra_payment: a.extra_minor && a.currency ? formatMinor(a.extra_minor, a.currency) : null,
-    });
-  }
-  return out;
-}
-
-/** A date (AAAA-MM-DD, kept at midday UTC so it stays the same day) or an ISO date and time. */
-function parseWhen(value) {
-  if (value === undefined || value === null || value === "") return new Date();
-  const d = /^\d{4}-\d{2}-\d{2}$/.test(value) ? new Date(`${value}T12:00:00Z`) : new Date(value);
-  return Number.isNaN(d.getTime()) ? null : d;
-}
-
-const toolError = (message) => ({ content: [{ type: "text", text: message }], isError: true });
-
-function result(data) {
-  return { content: [{ type: "text", text: JSON.stringify(data) }], structuredContent: data };
-}
-
 // ---------- tools ----------
-
-const MAX_BATCH = 100;
 
 const lineMessage = (e) => (e.index === null ? t(e.key) : `${t("mcp.errors.line")} ${e.index + 1}: ${t(e.key)}`);
 
@@ -149,15 +46,15 @@ function buildTransaction(args, { cfg, who, categories, accounts }) {
   let category = null;
   if (args.category) {
     category = findCategory(categories, args.category);
-    if (!category) return { error: `${t("mcp.errors.category")} ${categories.map(categoryName).join(", ")}` };
+    if (!category) return { error: categoryError(categories) };
   }
   let account = null;
   if (args.account) {
     account = findAccount(accounts, args.account);
-    if (!account) return { error: `${t("mcp.errors.account")} ${accounts.map((a) => a.name).join(", ") || "-"}` };
+    if (!account) return { error: accountError(accounts) };
   }
   const space = findSpace(who, args.space);
-  if (!space) return { error: `${t("mcp.errors.space")} ${who.list.map((s) => s.name ?? s.id).join(", ")}` };
+  if (!space) return { error: spaceError(who) };
   const when = parseWhen(args.date);
   if (!when) return { error: t("mcp.errors.date") };
   const kind = args.kind ?? "expense";
@@ -181,9 +78,8 @@ function buildTransaction(args, { cfg, who, categories, accounts }) {
   return { tx, category };
 }
 
-const str = (key, extra = {}) => ({ type: "string", description: t(`mcp.params.${key}`), ...extra });
 
-export const TOOLS = [
+const BASE_TOOLS = [
   {
     name: "get_month_summary",
     scope: "harina.read",
@@ -243,7 +139,7 @@ export const TOOLS = [
       const accs = new Map(accounts.map((a) => [a.id, a]));
       const q = merchantKey(args.query);
       const cat = args.category ? findCategory(categories, args.category) : null;
-      if (args.category && !cat) return toolError(`${t("mcp.errors.category")} ${categories.map(categoryName).join(", ")}`);
+      if (args.category && !cat) return toolError(categoryError(categories));
       const limit = Math.min(Math.max(Number(args.limit) || 30, 1), 100);
       const list = transactions
         .filter((tx) => {
@@ -315,9 +211,11 @@ export const TOOLS = [
     name: "list_accounts",
     scope: "harina.read",
     inputSchema: { type: "object", properties: {}, additionalProperties: false },
-    async run({ db, who }) {
-      const { accounts } = await loadData(db, who);
-      return result({ accounts: accounts.map(accountOut), spaces: who.list.map(spaceOut) });
+    async run({ db, cfg, who }) {
+      const { accounts, transactions } = await loadData(db, who);
+      const now = localNow(cfg.timeZone);
+      const txs = localTxs(transactions, cfg.timeZone);
+      return result({ accounts: accounts.map((a) => accountDetail(a, txs, now)), spaces: who.list.map(spaceOut) });
     },
   },
   {
@@ -493,7 +391,7 @@ export const TOOLS = [
       if (!Array.isArray(list) || !list.length) return toolError(t("mcp.errors.lines"));
       if (list.length > MAX_BATCH) return toolError(t("mcp.errors.tooManyTransactions"));
       const space = findSpace(who, args.space);
-      if (!space) return toolError(`${t("mcp.errors.space")} ${who.list.map((s) => s.name ?? s.id).join(", ")}`);
+      if (!space) return toolError(spaceError(who));
       const { categories, accounts } = await loadData(db, who);
       const imported = await importedRows(db, [space]);
       const added = [];
@@ -554,7 +452,7 @@ export const TOOLS = [
     async run({ db, who }, args) {
       const { accounts } = await loadData(db, who);
       const account = findAccount(accounts, args.account);
-      if (!account) return toolError(`${t("mcp.errors.account")} ${accounts.map((a) => a.name).join(", ")}`);
+      if (!account) return toolError(accountError(accounts));
       if (typeof args.date !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(args.date) || Number.isNaN(new Date(`${args.date}T12:00:00Z`).getTime())) {
         return toolError(t("mcp.errors.date"));
       }
@@ -595,7 +493,7 @@ export const TOOLS = [
     async run({ db, who }, args) {
       const { categories } = await loadData(db, who);
       const category = findCategory(categories, args.category);
-      if (!category) return toolError(`${t("mcp.errors.category")} ${categories.map(categoryName).join(", ")}`);
+      if (!category) return toolError(categoryError(categories));
       const tx = await db.first(
         `SELECT * FROM transactions WHERE id = ? AND deleted = 0 AND space_id IN (${who.spaces.map(() => "?").join(",")})`,
         [String(args.transaction_id ?? ""), ...who.spaces],
@@ -610,14 +508,28 @@ export const TOOLS = [
   },
 ];
 
+const at = (name) => BASE_TOOLS.findIndex((tool) => tool.name === name);
+
+/** Reading first (summary, movements, accounts, then the plan and money tools), then writing. */
+export const TOOLS = [
+  ...BASE_TOOLS.slice(0, at("list_accounts") + 1),
+  ...MONEY_READ_TOOLS,
+  ...BASE_TOOLS.slice(at("list_accounts") + 1),
+  ...MONEY_WRITE_TOOLS,
+];
+
 function toolList(scopes) {
-  return TOOLS.filter((tool) => scopes.includes(tool.scope)).map((tool) => ({
-    name: tool.name,
-    title: t(`mcp.tools.${tool.name}.title`),
-    description: t(`mcp.tools.${tool.name}.description`),
-    inputSchema: tool.inputSchema,
-    annotations: { readOnlyHint: tool.scope === "harina.read", destructiveHint: false, idempotentHint: tool.scope === "harina.read", openWorldHint: false },
-  }));
+  return TOOLS.filter((tool) => scopes.includes(tool.scope)).map((tool) => {
+    const read = tool.scope === "harina.read";
+    return {
+      name: tool.name,
+      title: t(`mcp.tools.${tool.name}.title`),
+      description: t(`mcp.tools.${tool.name}.description`),
+      inputSchema: tool.inputSchema,
+      // Saving by id or name is idempotent: the same call twice changes nothing more.
+      annotations: { readOnlyHint: read, destructiveHint: Boolean(tool.destructive), idempotentHint: read || Boolean(tool.idempotent), openWorldHint: false },
+    };
+  });
 }
 
 // ---------- HTTP ----------

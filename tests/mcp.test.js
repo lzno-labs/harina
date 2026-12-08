@@ -43,9 +43,15 @@ test("legacy clients: initialize, notifications, tools", async () => {
   const list = await (await rpc("tools/list", {}, { "MCP-Protocol-Version": "2025-06-18" })).json();
   assert.equal(list.result.resultType, undefined, "legacy results keep the legacy shape");
   assert.deepEqual(list.result.tools.map((t) => t.name), [
-    "get_month_summary", "search_transactions", "list_recurring", "list_to_review", "list_categories",
-    "list_accounts", "reconcile_statement", "add_transaction", "add_transactions", "set_account_balance", "categorize_transaction",
+    "get_month_summary", "search_transactions", "list_recurring", "list_to_review", "list_categories", "list_accounts",
+    "get_plan", "list_yearly_expenses", "list_budgets", "list_pots", "list_reminders", "get_upcoming", "simulate_loan_payment",
+    "reconcile_statement", "add_transaction", "add_transactions", "set_account_balance", "categorize_transaction",
+    "save_account", "save_plan_lines", "copy_plan", "save_yearly_expenses", "save_budget", "save_pot", "save_reminder",
   ]);
+  const ann = Object.fromEntries(list.result.tools.map((x) => [x.name, x.annotations]));
+  assert.deepEqual([ann.save_plan_lines.idempotentHint, ann.save_plan_lines.destructiveHint], [true, true]);
+  assert.deepEqual([ann.save_pot.idempotentHint, ann.save_pot.destructiveHint], [true, false]);
+  assert.equal(ann.add_transaction.idempotentHint, false);
   assert.equal(list.result.tools[0].title, "Resumen del mes");
 });
 
