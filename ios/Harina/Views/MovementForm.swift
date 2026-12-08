@@ -72,15 +72,7 @@ struct MovementForm: View {
                         Label("pots.payWith", systemImage: "banknote")
                     }
                     .pickerStyle(.menu)
-                    if let pot = pots.first(where: { $0.id == potId }), pot.accountItems(allAccounts).count > 1 {
-                        Picker(selection: Binding(get: { pot.potAccount(potAccountId, allAccounts) ?? pot.accountItems(allAccounts)[0].id },
-                                                  set: { potAccountId = $0 })) {
-                            ForEach(pot.accountItems(allAccounts), id: \.uid) { a in Text(verbatim: a.nameWithOwner).tag(a.id) }
-                        } label: {
-                            Label("pots.whichAccount", systemImage: "building.columns")
-                        }
-                        .pickerStyle(.menu)
-                    }
+                    if let pot = pots.first(where: { $0.id == potId }) { potAccountPicker(pot) }
                 }
 
                 VStack(spacing: 10) {
@@ -260,6 +252,23 @@ struct MovementForm: View {
         VStack(alignment: .leading, spacing: 8) {
             Text(title).font(.caption.weight(.bold)).foregroundStyle(.secondary).textCase(.uppercase)
             content()
+        }
+    }
+
+    /// With a pot in several accounts, which of them the money comes from (docs/design/pot-accounts.md).
+    @ViewBuilder private func potAccountPicker(_ pot: PotItem) -> some View {
+        let mine: [AccountItem] = pot.accountItems(allAccounts)
+        if mine.count > 1 {
+            let chosen: String = pot.potAccount(potAccountId, allAccounts) ?? mine[0].id
+            let selection = Binding<String>(get: { chosen }, set: { potAccountId = $0 })
+            Picker(selection: selection) {
+                ForEach(mine, id: \.id) { (a: AccountItem) in
+                    Text(verbatim: a.nameWithOwner).tag(a.id)
+                }
+            } label: {
+                Label("pots.whichAccount", systemImage: "building.columns")
+            }
+            .pickerStyle(.menu)
         }
     }
 

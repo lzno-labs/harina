@@ -261,7 +261,7 @@ struct PotRow: View {
             if parts.count == 1 && state.unassigned == 0 {
                 Text(verbatim: String(localized: "pots.inAccount \(parts[0].nameWithOwner)")).font(.caption).foregroundStyle(.secondary)
             } else if !parts.isEmpty {
-                ForEach(parts, id: \.uid) { a in
+                ForEach(parts, id: \.id) { a in
                     part(a.nameWithOwner, state.byAccount[a.id] ?? 0)
                 }
                 if state.unassigned != 0 { part(String(localized: "pots.unassigned"), state.unassigned) }
@@ -502,7 +502,7 @@ struct PotsView: View {
         if mine.count > 1 {
             Menu {
                 Section("pots.whichAccount") {
-                    ForEach(mine, id: \.uid) { a in
+                    ForEach(mine, id: \.id) { a in
                         Button { amount = ""; moving = (p, kind, a.id) } label: { Text(verbatim: a.nameWithOwner) }
                     }
                 }
