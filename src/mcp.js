@@ -13,7 +13,7 @@ import { push, ValidationError } from "./sync.js";
 export const MODERN_VERSIONS = ["2026-07-28"];
 export const LEGACY_VERSIONS = ["2025-11-25", "2025-06-18", "2025-03-26"];
 const VERSION_KEY = "io.modelcontextprotocol/protocolVersion";
-const SERVER_INFO = { name: "harina", version: "1.3.0" };
+const SERVER_INFO = { name: "harina", version: "1.4.0" };
 const LANG = "es";
 const t = (key) => lookup(LANG, key);
 
@@ -96,6 +96,24 @@ function findSpace(who, value) {
 }
 
 const spaceOut = (s) => ({ id: s.id, name: s.name ?? null, kind: s.kind });
+
+const balancesOf = (a) => (a.balances ? JSON.parse(a.balances) : {});
+
+/** An account with its 2.3 fields (docs/design/plan-accounts-debts.md); amounts as decimal text. */
+function accountOut(a) {
+  const balances = Object.fromEntries(Object.entries(balancesOf(a)).map(([c, v]) => [c, formatMinor(v, c)]));
+  const out = { id: a.id, name: a.name, card: a.card ?? null, space_id: a.space_id, kind: a.kind ?? null, owner: a.owner ?? null, note: a.note ?? null, balances, balance_on: a.balance_on ?? null };
+  if (a.kind === "card") Object.assign(out, { closing_day: a.closing_day ?? null, due_day: a.due_day ?? null });
+  if (a.kind === "loan") {
+    Object.assign(out, {
+      currency: a.currency ?? null,
+      rate_percent: a.rate_bp === null || a.rate_bp === undefined ? null : a.rate_bp / 100,
+      payment: a.payment_minor && a.currency ? formatMinor(a.payment_minor, a.currency) : null,
+      extra_payment: a.extra_minor && a.currency ? formatMinor(a.extra_minor, a.currency) : null,
+    });
+  }
+  return out;
+}
 
 /** A date (AAAA-MM-DD, kept at midday UTC so it stays the same day) or an ISO date and time. */
 function parseWhen(value) {
@@ -299,10 +317,7 @@ export const TOOLS = [
     inputSchema: { type: "object", properties: {}, additionalProperties: false },
     async run({ db, who }) {
       const { accounts } = await loadData(db, who);
-      return result({
-        accounts: accounts.map((a) => ({ id: a.id, name: a.name, card: a.card ?? null, space_id: a.space_id })),
-        spaces: who.list.map(spaceOut),
-      });
+      return result({ accounts: accounts.map(accountOut), spaces: who.list.map(spaceOut) });
     },
   },
   {
@@ -524,6 +539,48 @@ export const TOOLS = [
       }
       errors.sort((a, b) => a.index - b.index);
       return result({ added, skipped, errors });
+    },
+  },
+  {
+    // The only edit to an account: its balance from a statement. Movements' amounts still cannot change.
+    name: "set_account_balance",
+    scope: "harina.write",
+    inputSchema: {
+      type: "object",
+      properties: { account: str("account"), balance_crc: str("balance_crc"), balance_usd: str("balance_usd"), date: str("balance_date") },
+      required: ["account", "date"],
+      additionalProperties: false,
+    },
+    async run({ db, who }, args) {
+      const { accounts } = await loadData(db, who);
+      const account = findAccount(accounts, args.account);
+      if (!account) return toolError(`${t("mcp.errors.account")} ${accounts.map((a) => a.name).join(", ")}`);
+      if (typeof args.date !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(args.date) || Number.isNaN(new Date(`${args.date}T12:00:00Z`).getTime())) {
+        return toolError(t("mcp.errors.date"));
+      }
+      const balances = balancesOf(account);
+      let given = 0;
+      for (const [key, currency] of [["balance_crc", "CRC"], ["balance_usd", "USD"]]) {
+        if (args[key] === undefined || args[key] === null || args[key] === "") continue;
+        const text = String(args[key]).trim();
+        const minor = /^0+([.,]0+)?$/.test(text) ? 0 : parseAmount(text, currency);
+        if (minor === null || minor === undefined) return toolError(t("mcp.errors.amount"));
+        given++;
+        if (minor) balances[currency] = minor;
+        else delete balances[currency];
+      }
+      if (!given) return toolError(t("mcp.errors.balance"));
+      const { seq: _seq, ...row } = account;
+      // Only these two fields change; the other 2.3 fields are left out and the server keeps them.
+      const change = { id: row.id, space_id: row.space_id, name: row.name, card: row.card, balances, balance_on: args.date, deleted: false, updated_at: Math.max(Date.now(), row.updated_at + 1) };
+      try {
+        await push(db, { accounts: [change] }, who);
+      } catch (e) {
+        if (e instanceof ValidationError) return toolError(`${t("mcp.errors.invalid")} ${e.detail ?? ""}`.trim());
+        throw e;
+      }
+      const saved = await db.first("SELECT * FROM accounts WHERE space_id = ? AND id = ?", [row.space_id, row.id]);
+      return result({ updated: accountOut(saved) });
     },
   },
   {
