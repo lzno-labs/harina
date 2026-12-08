@@ -59,7 +59,17 @@ final class PlanToolsTests: XCTestCase {
         XCTAssertEqual(st.actual["c"], .some(nil))
         XCTAssertEqual(st.actual["i"], .some(nil))
         XCTAssertFalse(st.actual.keys.contains("old"))
+        // Same cases as tests/plan-accounts.test.js (docs/design/ux-journeys.md).
+        XCTAssertEqual(crc.expectedIncome, 1_100_000)
+        XCTAssertEqual(crc.expectedExpense, 850_000)
+        XCTAssertEqual(crc.estimatedClose, 140_000)
+        XCTAssertEqual(crc.level, .watch)
         XCTAssertEqual(st.byCurrency.first { $0.currency == "USD" }?.plannedClose, -5200)
+        XCTAssertEqual(st.byCurrency.first { $0.currency == "USD" }?.level, .over)
+        let ok = PlanTools.plan([line("i", "income", 800_000), line("s", "expense", 300_000, cats: ["sup"])], yearly: [], txs, month: "2026-12", calendar: utc)
+        XCTAssertEqual(ok.byCurrency[0].estimatedClose, 550_000)
+        XCTAssertEqual(ok.byCurrency[0].level, .ok)
+        XCTAssertEqual(PlanTools.plan([], yearly: [], txs, month: "2026-12", calendar: utc).byCurrency[0].level, PlanTools.PlanLevel.none)
         XCTAssertEqual(PlanTools.yearlySetAside([yearly(1, amount: 70_166_400)]), ["CRC": 5_847_200])
     }
 

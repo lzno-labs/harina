@@ -385,6 +385,15 @@ export function planStatus(lines, yearly, txs, month) {
     const actualSpent = sum(txc.filter((t) => t.kind === "expense"));
     const covered = new Set(ls.filter((l) => l.kind === "expense").flatMap((l) => idList(l.category_ids)));
     const unplanned = sum(txc.filter((t) => t.kind === "expense" && !covered.has(t.category_id)));
+    // The estimated close (docs/design/ux-journeys.md): every line ends at its plan, or at what it
+    // already reached when that is more; a line without categories ends at its plan. Income is the
+    // planned one, or what came in when that is more. The summary, the plan page and the MCP all
+    // show this one number.
+    const expectedIncome = Math.max(plannedIncome, actualIncome);
+    const expectedExpense = sum(ls.filter((l) => l.kind === "expense").map((l) => ({ amount_minor: Math.max(l.amount_minor, actual[l.id] ?? 0) })));
+    const estimatedClose = expectedIncome - expectedExpense - unplanned - aside;
+    const hasPlan = ls.length > 0;
+    const level = !hasPlan ? "none" : estimatedClose < 0 ? "over" : estimatedClose < plannedIncome - plannedExpense - aside ? "watch" : "ok";
     const byPriority = {};
     for (const l of ls.filter((x) => x.kind === "expense")) {
       const p = l.priority ?? 4;
@@ -403,6 +412,10 @@ export function planStatus(lines, yearly, txs, month) {
       actualSpent,
       actualClose: actualIncome - actualSpent,
       unplanned,
+      expectedIncome,
+      expectedExpense,
+      estimatedClose,
+      level,
       byPriority,
     };
   });

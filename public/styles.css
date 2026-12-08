@@ -555,3 +555,18 @@ dialog.sheet::backdrop { background: rgba(5, 6, 12, 0.55); backdrop-filter: blur
 .plan-line .grow { display: grid; gap: 2px; min-width: 0; }
 .plan-stat small { display: block; margin-top: 4px; }
 .pot-parts { display: flex; flex-direction: column; gap: 2px; }
+
+/* docs/design/ux-journeys.md: the summary answers «how am I doing?» first. */
+.hero .headline { margin: 6px 0 0; font-size: 17px; font-weight: 750; letter-spacing: -0.01em; }
+.hero .headline.watch::before, .hero .headline.over::before { content: "● "; color: #ffe08a; }
+.hero .headline.over::before { color: #fff; }
+.hero-meter { display: grid; gap: 6px; }
+.hero-meter .bar { height: 8px; border-radius: 99px; background: rgba(255, 255, 255, 0.25); overflow: hidden; }
+.hero-meter .bar i { display: block; height: 100%; border-radius: inherit; background: #fff; }
+.hero-meter small { font-size: 13px; font-weight: 600; opacity: 0.9; }
+.today .inbox { margin: 0 0 4px; padding: 0; background: none; box-shadow: none; }
+.today .row { padding-left: 0; padding-right: 0; }
+.today .link-btn { display: inline-block; margin-top: 6px; }
+.ask-iphone { display: grid; gap: 8px; margin: 12px 0 4px; }
+.plan-stat b.watch { color: var(--warn); }
+.plan-stat b.over { color: var(--spend); }
