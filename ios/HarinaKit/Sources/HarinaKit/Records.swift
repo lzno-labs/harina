@@ -11,6 +11,8 @@ public struct TransactionDTO: Codable, Equatable, Sendable {
     public var account_id: String?
     /// Savings pot (docs/design/budgets-reminders-savings.md): kind saving/withdrawal, or an expense paid from it.
     public var pot_id: String?
+    /// Which of the pot's accounts the money went into or came from (docs/design/pot-accounts.md).
+    public var pot_account_id: String?
     public var merchant: String?
     public var note: String?
     public var card: String?
@@ -31,13 +33,13 @@ public struct TransactionDTO: Codable, Equatable, Sendable {
                 account_id: String? = nil, merchant: String? = nil, note: String? = nil, card: String? = nil,
                 source: String, raw_amount: String? = nil, needs_review: Int? = 0, category_auto: Int? = 0,
                 occurred_at: String, updated_at: Int64, deleted: Int? = 0, space_id: String? = nil, created_by: String? = nil,
-                pot_id: String? = nil) {
+                pot_id: String? = nil, pot_account_id: String? = nil) {
         self.id = id; self.kind = kind; self.amount_minor = amount_minor; self.currency = currency
         self.category_id = category_id; self.account_id = account_id; self.merchant = merchant; self.note = note
         self.card = card; self.source = source; self.raw_amount = raw_amount; self.needs_review = needs_review
         self.category_auto = category_auto
         self.occurred_at = occurred_at; self.updated_at = updated_at; self.deleted = deleted
-        self.space_id = space_id; self.created_by = created_by; self.pot_id = pot_id
+        self.space_id = space_id; self.created_by = created_by; self.pot_id = pot_id; self.pot_account_id = pot_account_id
     }
 }
 
@@ -181,12 +183,16 @@ public struct PotDTO: Codable, Equatable, Sendable {
     public var updated_at: Int64
     public var deleted: Int?
     public var space_id: String?
-    /// The account where the pot's money is; only shown.
+    /// The pot's first account, for apps from before `account_ids`.
     public var account_id: String?
+    /// Every account where the pot's money is, as a JSON list (docs/design/pot-accounts.md).
+    public var account_ids: String?
     public init(id: String, name: String, currency: String, goal_minor: Int64? = nil, goal_date: String? = nil,
-                updated_at: Int64, deleted: Int? = 0, space_id: String? = nil, account_id: String? = nil) {
+                updated_at: Int64, deleted: Int? = 0, space_id: String? = nil, account_id: String? = nil,
+                account_ids: String? = nil) {
         self.id = id; self.name = name; self.currency = currency; self.goal_minor = goal_minor; self.goal_date = goal_date
         self.updated_at = updated_at; self.deleted = deleted; self.space_id = space_id; self.account_id = account_id
+        self.account_ids = account_ids
     }
 }
 

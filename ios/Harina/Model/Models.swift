@@ -30,12 +30,14 @@ final class Movement {
     var createdBy: String?
     /// Savings pot: a deposit, a withdrawal, or an expense paid from it.
     var potId: String?
+    /// Which of the pot's accounts the money went into or came from (docs/design/pot-accounts.md).
+    var potAccountId: String?
     /// Likely category from Apple Intelligence or the hosted model when it was not sure enough to
     /// assign it: shown first with ✨ in «Por revisar». Only on this iPhone, never synced.
     var suggestedCategoryId: String?
 
     init(_ dto: TransactionDTO, dirty: Bool) {
-        space = Spaces.local(dto.space_id); createdBy = dto.created_by; potId = dto.pot_id
+        space = Spaces.local(dto.space_id); createdBy = dto.created_by; potId = dto.pot_id; potAccountId = dto.pot_account_id
         id = dto.id; kind = dto.kind; amountMinor = dto.amount_minor; currency = dto.currency
         categoryId = dto.category_id; accountId = dto.account_id; merchant = dto.merchant; note = dto.note
         card = dto.card; source = dto.source; rawAmount = dto.raw_amount; needsReview = (dto.needs_review ?? 0) != 0
@@ -45,7 +47,7 @@ final class Movement {
     }
 
     func update(from dto: TransactionDTO) {
-        space = Spaces.local(dto.space_id); createdBy = dto.created_by ?? createdBy; potId = dto.pot_id
+        space = Spaces.local(dto.space_id); createdBy = dto.created_by ?? createdBy; potId = dto.pot_id; potAccountId = dto.pot_account_id
         kind = dto.kind; amountMinor = dto.amount_minor; currency = dto.currency; categoryId = dto.category_id
         accountId = dto.account_id; merchant = dto.merchant; note = dto.note; card = dto.card; source = dto.source
         rawAmount = dto.raw_amount; needsReview = (dto.needs_review ?? 0) != 0
@@ -60,7 +62,8 @@ final class Movement {
                        raw_amount: rawAmount, needs_review: needsReview ? 1 : 0, category_auto: categoryAuto,
                        occurred_at: ISODate.string(occurredAt),
                        updated_at: updatedAt, deleted: deleted ? 1 : 0, space_id: Spaces.wire(space), created_by: createdBy,
-                       pot_id: potId)
+                       // "" (not nil, which the server reads as "unchanged") clears it.
+                       pot_id: potId, pot_account_id: potId == nil ? "" : (potAccountId ?? ""))
     }
 
     /// Marks a local edit: new clock value, waiting to be pushed.
@@ -260,21 +263,32 @@ final class PotItem {
     var updatedAt: Int64
     var deleted: Bool
     var dirty: Bool
-    /// The account where the money is; only shown.
+    /// The first account where the money is, for apps from before `accountIdsJSON`.
     var accountId: String?
+    /// Every account where the money is, as a JSON list (docs/design/pot-accounts.md).
+    var accountIdsJSON: String?
 
     init(_ dto: PotDTO, dirty: Bool) {
         space = Spaces.local(dto.space_id); uid = Spaces.uid(Spaces.local(dto.space_id), dto.id); id = dto.id
         name = dto.name; currency = dto.currency; goalMinor = dto.goal_minor; goalDate = dto.goal_date; accountId = dto.account_id
+        accountIdsJSON = dto.account_ids
         updatedAt = dto.updated_at; deleted = (dto.deleted ?? 0) != 0; self.dirty = dirty
     }
     func update(from dto: PotDTO) {
         name = dto.name; currency = dto.currency; goalMinor = dto.goal_minor; goalDate = dto.goal_date; accountId = dto.account_id
+        accountIdsJSON = dto.account_ids
         updatedAt = dto.updated_at; deleted = (dto.deleted ?? 0) != 0; dirty = false
     }
     var dto: PotDTO {
+        // "[]" (not nil, which the server reads as "unchanged") clears the list.
         PotDTO(id: id, name: name, currency: currency, goal_minor: goalMinor, goal_date: goalDate,
-               updated_at: updatedAt, deleted: deleted ? 1 : 0, space_id: Spaces.wire(space), account_id: accountId)
+               updated_at: updatedAt, deleted: deleted ? 1 : 0, space_id: Spaces.wire(space), account_id: accountId,
+               account_ids: accountIdsJSON ?? "[]")
+    }
+    /// The pot's accounts, in order; setting them also sets `accountId` to the first.
+    var accountIds: [String] {
+        get { MoneyTools.potAccounts(dto) }
+        set { accountIdsJSON = IdList.json(newValue); accountId = newValue.first }
     }
     func touch() { updatedAt = max(SyncRules.now(), updatedAt + 1); dirty = true }
 }

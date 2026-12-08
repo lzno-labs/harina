@@ -524,7 +524,7 @@
       "pot_name": "Nombre del ahorro, por ejemplo Vacaciones",
       "pot_goal": "Meta, por ejemplo 1500000; 0 la quita",
       "pot_goal_date": "Fecha meta, AAAA-MM-DD; \"\" la quita",
-      "pot_account": "Id o nombre de la cuenta donde está la plata; \"\" la quita",
+      "pot_account": "Id o nombre de la única cuenta donde está la plata; \"\" las quita todas",
       "reminder_to_edit": "Id o nombre del recordatorio a cambiar; sin él se busca por name o se crea uno nuevo",
       "reminder_name": "Nombre del pago, por ejemplo Alquiler o Internet",
       "reminder_day": "Día del mes en que vence, 1 a 31 (31 es el último día del mes)",
@@ -544,11 +544,14 @@
       "emoji": "Un emoji para la categoría, por ejemplo ✈️",
       "color": "Color #rrggbb; null usa el de siempre",
       "remove_category": "true para quitar la categoría",
-      "pot_balance": "Saldo que tiene hoy el ahorro; se anota un depósito o un retiro por la diferencia",
+      "pot_balance": "Saldo que tiene hoy el ahorro (o, con balance_account, lo que hay en esa cuenta); se anota un depósito o un retiro por la diferencia",
       "pot_balance_date": "Fecha AAAA-MM-DD de ese saldo; por defecto hoy",
       "remove_pot": "true para quitar el ahorro; sus movimientos quedan en el historial",
       "remove_account": "true para quitar la cuenta; sus movimientos quedan en el historial",
-      "move_movements_to": "Al quitar: id o nombre de la categoría a la que pasan sus movimientos"
+      "move_movements_to": "Al quitar: id o nombre de la categoría a la que pasan sus movimientos",
+      "pot_accounts": "Ids o nombres de las cuentas del espacio donde está la plata del ahorro, en orden (la primera es la principal); reemplaza la lista. [] o null las quita",
+      "pot_balance_account": "Cuenta del ahorro a la que corresponde balance; obligatoria si el ahorro está en varias cuentas",
+      "movement_pot_account": "Con un ahorro en varias cuentas, id o nombre de la cuenta del ahorro de donde sale o adonde entra la plata; por defecto, su única cuenta. null la quita"
     },
     "errors": {
       "amount": "El monto no es válido. Usa un número como 4500 o 12.50.",
@@ -591,7 +594,10 @@
       "potMovementCurrency": "Un movimiento de ese ahorro va en su moneda:",
       "pot": "No existe ese ahorro. Los ahorros son:",
       "noPots": "No tienes ahorros todavía; créalos con save_pot.",
-      "color": "El color debe ser #rrggbb, por ejemplo #4c8dff."
+      "color": "El color debe ser #rrggbb, por ejemplo #4c8dff.",
+      "potAccount": "Esa cuenta no es de este ahorro. Sus cuentas son:",
+      "potNoAccounts": "Este ahorro no tiene cuentas; agrégalas con save_pot (accounts).",
+      "potBalanceAccount": "Este ahorro está en varias cuentas: di de cuál es el saldo con balance_account."
     },
     "potAdjustment": "Saldo del ahorro"
   },
@@ -706,10 +712,12 @@
     "needName": "Ponle un nombre a la bolsa.",
     "badGoal": "La meta debe ser un monto, por ejemplo 400000.",
     "currencyLocked": "La moneda no se puede cambiar porque la bolsa ya tiene movimientos.",
-    "account": "Cuenta donde está la plata (opcional)",
-    "noAccount": "Ninguna",
-    "accountHint": "Solo para recordarte dónde está. El saldo de la bolsa sigue siendo lo que depositas y retiras.",
-    "inAccount": "En {name}"
+    "accountHint": "Pueden ser varias, también de otra persona del espacio. El saldo de la bolsa sigue siendo lo que depositas y retiras, y se muestra cuánto hay en cada cuenta.",
+    "inAccount": "En {name}",
+    "accounts": "Cuentas donde está la plata (opcional)",
+    "whichAccount": "¿De qué cuenta?",
+    "unassigned": "Sin cuenta",
+    "partOwner": "{name} ({owner})"
   },
   "reminders": {
     "title": "Recordatorios",

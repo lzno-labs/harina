@@ -221,9 +221,29 @@ struct PotsCard: View {
     }
 }
 
+// docs/design/pot-accounts.md: where a pot's money is.
+extension AccountItem {
+    /// The account's name with its owner, as in «Ahorro (Abi)».
+    var nameWithOwner: String { owner.map { "\(name) (\($0))" } ?? name }
+}
+
+extension PotItem {
+    /// The pot's accounts that still exist, in its order.
+    func accountItems(_ all: [AccountItem]) -> [AccountItem] {
+        accountIds.compactMap { id in all.first { $0.id == id && $0.space == space && !$0.deleted } }
+    }
+    /// The pot account a movement goes to: the one chosen, or the pot's only account.
+    func potAccount(_ chosen: String?, _ all: [AccountItem]) -> String? {
+        let mine = accountItems(all)
+        if let chosen, mine.contains(where: { $0.id == chosen }) { return chosen }
+        return mine.count == 1 ? mine[0].id : nil
+    }
+}
+
 struct PotRow: View {
     let pot: PotItem
     let state: MoneyTools.PotState
+    @Query(filter: #Predicate<AccountItem> { $0.deleted == false }) private var accounts: [AccountItem]
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -237,7 +257,25 @@ struct PotRow: View {
                 Text(verbatim: String(localized: "pots.goal \(Int((progress * 100).rounded())) \(Formatting.money(goal, pot.currency))"))
                     .font(.caption).foregroundStyle(.secondary)
             }
+            let parts = pot.accountItems(accounts)
+            if parts.count == 1 && state.unassigned == 0 {
+                Text(verbatim: String(localized: "pots.inAccount \(parts[0].nameWithOwner)")).font(.caption).foregroundStyle(.secondary)
+            } else if !parts.isEmpty {
+                ForEach(parts, id: \.id) { a in
+                    part(a.nameWithOwner, state.byAccount[a.id] ?? 0)
+                }
+                if state.unassigned != 0 { part(String(localized: "pots.unassigned"), state.unassigned) }
+            }
         }
+    }
+
+    private func part(_ label: String, _ minor: Int64) -> some View {
+        HStack {
+            Text(verbatim: label)
+            Spacer()
+            Text(verbatim: Formatting.money(minor, pot.currency)).monospacedDigit()
+        }
+        .font(.caption).foregroundStyle(.secondary)
     }
 }
 
@@ -415,7 +453,8 @@ struct PotsView: View {
     @AppStorage("space") private var space = ""
     @State private var adding = false
     @State private var editing: PotItem?
-    @State private var moving: (pot: PotItem, kind: String)?
+    @Query(filter: #Predicate<AccountItem> { $0.deleted == false }) private var accounts: [AccountItem]
+    @State private var moving: (pot: PotItem, kind: String, account: String?)?
     @State private var amount = ""
 
     var body: some View {
@@ -428,8 +467,8 @@ struct PotsView: View {
                     VStack(alignment: .leading, spacing: 10) {
                         PotRow(pot: p, state: MoneyTools.pot(p.dto, txs))
                         HStack {
-                            Button { amount = ""; moving = (p, "saving") } label: { Label("pots.deposit", systemImage: "arrow.down") }
-                            Button { amount = ""; moving = (p, "withdrawal") } label: { Label("pots.withdraw", systemImage: "arrow.up") }
+                            moveButton(p, "saving", "pots.deposit", "arrow.down")
+                            moveButton(p, "withdrawal", "pots.withdraw", "arrow.up")
                             Button { editing = p } label: { Label("form.edit", systemImage: "pencil") }
                         }
                         .buttonStyle(.bordered)
@@ -452,8 +491,24 @@ struct PotsView: View {
         .alert(Text(verbatim: moving.map { prompt(for: $0.pot, kind: $0.kind) } ?? ""),
                isPresented: Binding(get: { moving != nil }, set: { if !$0 { moving = nil } })) {
             TextField("form.amount", text: $amount).keyboardType(.decimalPad)
-            Button("form.save") { if let m = moving { record(m.pot, m.kind) } }
+            Button("form.save") { if let m = moving { record(m.pot, m.kind, m.account) } }
             Button("app.cancel", role: .cancel) {}
+        }
+    }
+
+    /// With a pot in several accounts, the button first asks which one (docs/design/pot-accounts.md).
+    @ViewBuilder private func moveButton(_ p: PotItem, _ kind: String, _ title: LocalizedStringKey, _ icon: String) -> some View {
+        let mine = p.accountItems(accounts)
+        if mine.count > 1 {
+            Menu {
+                Section("pots.whichAccount") {
+                    ForEach(mine, id: \.id) { a in
+                        Button { amount = ""; moving = (p, kind, a.id) } label: { Text(verbatim: a.nameWithOwner) }
+                    }
+                }
+            } label: { Label(title, systemImage: icon) }
+        } else {
+            Button { amount = ""; moving = (p, kind, mine.first?.id) } label: { Label(title, systemImage: icon) }
         }
     }
 
@@ -462,11 +517,12 @@ struct PotsView: View {
         return String(localized: "pots.withdrawPrompt \(pot.name)")
     }
 
-    private func record(_ pot: PotItem, _ kind: String) {
+    private func record(_ pot: PotItem, _ kind: String, _ account: String?) {
         guard let minor = positiveAmount(amount, pot.currency) else { return }
         context.insert(Movement(TransactionDTO(id: UUID().uuidString, kind: kind, amount_minor: minor, currency: pot.currency,
                                                merchant: pot.name, source: "manual", occurred_at: ISODate.string(Date()),
-                                               updated_at: SyncRules.now(), space_id: Spaces.wire(pot.space), pot_id: pot.id), dirty: true))
+                                               updated_at: SyncRules.now(), space_id: Spaces.wire(pot.space), pot_id: pot.id,
+                                               pot_account_id: pot.potAccount(account, accounts)), dirty: true))
         saveAndSync(context)
     }
 }
@@ -482,7 +538,8 @@ struct PotForm: View {
     @AppStorage("space") private var space = ""
     @State private var name: String
     @State private var currency: String
-    @State private var accountId: String
+    /// The pot's accounts, in the order they were checked; the first is the main one.
+    @State private var accountIds: [String]
     @State private var goal: String
     @State private var hasDate: Bool
     @State private var date: Date
@@ -492,7 +549,7 @@ struct PotForm: View {
         self.pot = pot
         _name = State(initialValue: pot?.name ?? "")
         _currency = State(initialValue: pot?.currency ?? AppSettings.defaultCurrency)
-        _accountId = State(initialValue: pot?.accountId ?? "")
+        _accountIds = State(initialValue: pot?.accountIds ?? [])
         _goal = State(initialValue: pot.flatMap { p in p.goalMinor.map { Formatting.editable($0, p.currency) } } ?? "")
         _hasDate = State(initialValue: pot?.goalDate != nil)
         _date = State(initialValue: pot?.goalDate.flatMap { ISODate.day(from: $0) } ?? Date())
@@ -521,13 +578,22 @@ struct PotForm: View {
             } footer: {
                 if missing != nil { MissingNote(key: missing) } else if !entries.isEmpty { Text("pots.currencyLocked") }
             }
+            // docs/design/pot-accounts.md: one pot can be in several accounts, even another person's.
             Section {
-                Picker("pots.account", selection: $accountId) {
-                    Text("pots.noAccount").tag("")
-                    ForEach(accounts.inSpace(pot?.space ?? Spaces.valid(space)).filter { $0.kind != "loan" }) { a in
-                        Text(verbatim: a.name).tag(a.id)
+                ForEach(accounts.inSpace(pot?.space ?? Spaces.valid(space)).filter { $0.kind != "loan" || accountIds.contains($0.id) }) { a in
+                    Button {
+                        if let i = accountIds.firstIndex(of: a.id) { accountIds.remove(at: i) } else if accountIds.count < 10 { accountIds.append(a.id) }
+                    } label: {
+                        HStack {
+                            Text(verbatim: a.owner.map { "\(a.name) (\($0))" } ?? a.name).foregroundStyle(.primary)
+                            Spacer()
+                            if accountIds.contains(a.id) { Image(systemName: "checkmark").foregroundStyle(.tint) }
+                        }
                     }
+                    .accessibilityAddTraits(accountIds.contains(a.id) ? .isSelected : [])
                 }
+            } header: {
+                Text("pots.accounts")
             } footer: {
                 Text("pots.accountHint")
             }
@@ -569,12 +635,12 @@ struct PotForm: View {
             p.currency = currency
             p.goalMinor = goalMinor
             p.goalDate = day
-            p.accountId = accountId.isEmpty ? nil : accountId
+            p.accountIds = accountIds
             p.touch()
         } else {
             context.insert(PotItem(PotDTO(id: UUID().uuidString, name: n, currency: currency, goal_minor: goalMinor, goal_date: day,
                                           updated_at: SyncRules.now(), space_id: Spaces.wire(Spaces.valid(space)),
-                                          account_id: accountId.isEmpty ? nil : accountId), dirty: true))
+                                          account_id: accountIds.first, account_ids: IdList.json(accountIds)), dirty: true))
         }
         saveAndSync(context)
         dismiss()

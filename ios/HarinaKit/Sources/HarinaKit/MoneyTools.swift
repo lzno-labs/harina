@@ -36,18 +36,37 @@ public enum MoneyTools {
         public var saved: Int64
         public var goal: Int64?
         public var progress: Double?
+        /// Each of the pot's accounts and its part of the balance.
+        public var byAccount: [String: Int64] = [:]
+        /// The part of the balance that is in none of the pot's accounts.
+        public var unassigned: Int64 = 0
     }
 
-    /// Savings minus withdrawals minus expenses paid from the pot.
+    /// The accounts of a pot: `account_ids`, or its single `account_id` from before them.
+    public static func potAccounts(_ p: PotDTO) -> [String] {
+        let ids = IdList.ids(p.account_ids)
+        return ids.isEmpty ? (p.account_id.map { [$0] } ?? []) : ids
+    }
+
+    /// Savings minus withdrawals minus expenses paid from the pot, split by its accounts as on the
+    /// server (public/insights.js potBalance): a movement counts for its `pot_account_id`, or for
+    /// the pot's only account when it has one; the rest is `unassigned`.
     public static func pot(_ p: PotDTO, _ txs: [TransactionDTO]) -> PotState {
+        let accounts = potAccounts(p)
+        var byAccount = Dictionary(accounts.map { ($0, Int64(0)) }, uniquingKeysWith: { a, _ in a })
+        var unassigned: Int64 = 0
         var saved: Int64 = 0
         var out: Int64 = 0
         for t in txs where (t.deleted ?? 0) == 0 && t.pot_id == p.id {
-            if t.kind == "saving" { saved += t.amount_minor } else if t.kind == "withdrawal" || t.kind == "expense" { out += t.amount_minor }
+            let sign: Int64
+            if t.kind == "saving" { saved += t.amount_minor; sign = 1 } else if t.kind == "withdrawal" || t.kind == "expense" { out += t.amount_minor; sign = -1 } else { continue }
+            let account: String?
+            if let a = t.pot_account_id, !a.isEmpty { account = byAccount[a] != nil ? a : nil } else { account = accounts.count == 1 ? accounts[0] : nil }
+            if let account { byAccount[account, default: 0] += sign * t.amount_minor } else { unassigned += sign * t.amount_minor }
         }
         let balance = saved - out
         let progress = p.goal_minor.map { $0 > 0 ? max(0, min(1, Double(balance) / Double($0))) : 0 }
-        return PotState(balance: balance, saved: saved, goal: p.goal_minor, progress: progress)
+        return PotState(balance: balance, saved: saved, goal: p.goal_minor, progress: progress, byAccount: byAccount, unassigned: unassigned)
     }
 
     public enum ReminderStatus: String, Sendable { case paid, late, today, soon, upcoming }

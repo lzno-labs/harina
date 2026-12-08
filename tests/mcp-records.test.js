@@ -140,6 +140,43 @@ test("pots: balance set, money in and out, expenses paid from savings, and remov
   assert.equal((await data("list_pots")).pots.length, 0);
 });
 
+test("pots in several accounts: each account's part, the balance of one account and movements to one of them", async () => {
+  const { tool, data, pull } = await ready();
+  await data("save_account", { name: "Ahorro Gabo", owner: "Gabo" });
+  await data("save_account", { name: "Ahorro Abi", owner: "Abi" });
+  const pot = await data("save_pot", { name: "Viajes", currency: "USD", accounts: ["Ahorro Gabo"], balance: "4888.57" });
+  assert.equal(pot.balance_movement.amount, "4888.57");
+  assert.deepEqual(pot.created.accounts.map((a) => [a.name, a.owner, a.balance]), [["Ahorro Gabo", "Gabo", "4888.57"]]);
+
+  const both = await data("save_pot", { pot: "Viajes", accounts: ["Ahorro Gabo", "Ahorro Abi"] });
+  assert.equal(both.updated.account, "Ahorro Gabo", "the first is the main one, for older apps");
+  assert.equal((await tool("save_pot", { pot: "Viajes", balance: "100" })).isError, true, "with several accounts a balance needs its account");
+  assert.equal((await tool("save_pot", { pot: "Viajes", accounts: ["Yate"] })).isError, true);
+  const abi = await data("save_pot", { pot: "Viajes", balance: "1200", balance_account: "Ahorro Abi" });
+  assert.deepEqual([abi.balance_movement.kind, abi.balance_movement.amount, abi.updated.balance], ["saving", "1200.00", "6088.57"]);
+
+  // A movement goes to the account named; without one, to none when the pot has several.
+  const dep = await data("add_transaction", { kind: "saving", pot: "Viajes", pot_account: "Ahorro Abi", amount: "50" });
+  assert.equal(dep.added.pot_account, "Ahorro Abi");
+  assert.equal((await tool("add_transaction", { kind: "saving", pot: "Viajes", pot_account: "Visa", amount: "5" })).isError, true);
+  const loose = await data("add_transactions", { transactions: [{ kind: "withdrawal", pot: "Viajes", amount: "20", date: "2026-12-02" }] });
+  assert.equal(loose.added[0].pot_account, null);
+  const paid = await data("update_transactions", { transactions: [{ id: "t2", pot: "Viajes", pot_account: "Ahorro Gabo" }] });
+  assert.equal(paid.updated[0].pot_account, "Ahorro Gabo");
+  assert.equal((await pull()).transactions.find((t) => t.id === "t2").pot_account_id, both.updated.accounts[0].account_id);
+
+  const listed = (await data("list_pots")).pots[0];
+  assert.deepEqual(listed.accounts.map((a) => [a.name, a.balance]), [["Ahorro Gabo", "4003.96"], ["Ahorro Abi", "1250.00"]], "4888.57 - 884.61; 1200 + 50");
+  assert.equal(listed.unassigned, "-20.00");
+  assert.equal(listed.balance, "5233.96");
+
+  // Dropping an account leaves its movements without one.
+  const one = await data("save_pot", { pot: "Viajes", accounts: ["Ahorro Gabo"] });
+  assert.equal(one.updated.unassigned, "1250.00", "Abi's part; the withdrawal without an account now counts for the only one");
+  const none = await data("save_pot", { pot: "Viajes", account: "" });
+  assert.deepEqual([none.updated.accounts, none.updated.account], [[], null]);
+});
+
 test("accounts: moved to another space and removed, keeping their movements", async () => {
   const { call, h, data, pull } = await ready();
   await data("save_account", { name: "Visa", kind: "card", closing_day: 30 });

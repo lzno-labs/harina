@@ -95,6 +95,9 @@ export const spaceName = (s) => s.name ?? (s.kind === "personal" ? t("spaces.per
 export const spaceOut = (s) => ({ id: s.id, name: spaceName(s), kind: s.kind });
 
 export const categoryError = (categories) => `${t("mcp.errors.category")} ${categories.map(categoryName).join(", ")}`;
+/** An account's name by id, from a list of accounts. */
+export const accountName = (accounts, id) => (id ? (accounts.find((a) => a.id === id)?.name ?? null) : null);
+
 export const accountError = (accounts) => (accounts.length ? `${t("mcp.errors.account")} ${accounts.map((a) => a.name).join(", ")}` : t("mcp.errors.noAccounts"));
 export const spaceError = (who) => `${t("mcp.errors.space")} ${who.list.map((s) => spaceName(s) ?? s.id).join(", ")}`;
 
@@ -136,6 +139,7 @@ export function txOut(tx, cats, accounts, pots = new Map()) {
     card: tx.card ?? null,
     pot: tx.pot_id ? (pots.get(tx.pot_id)?.name ?? null) : null,
     pot_id: tx.pot_id ?? null,
+    pot_account: tx.pot_id ? (accounts.get(tx.pot_account_id)?.name ?? null) : null,
     note: tx.note,
     source: tx.source,
     needs_review: Boolean(tx.needs_review) || (tx.kind === "expense" && !tx.category_id),

@@ -176,3 +176,27 @@ test("loan: months left, payoff, interest, and what extra payments save", () => 
   const withExtra = loanProjection({ currency: "CRC", balances: { CRC: 3606000000 }, rate_bp: 814, payment_minor: 25000000, balance_on: "2026-12-01" }, { extra: 10000000 });
   assert.ok(withExtra.savedInterest > 1000000000, "an extra ₡100 000 a month saves millions in interest");
 });
+
+test("a pot's accounts and a movement's pot account sync, and an older app keeps them", async () => {
+  const { call, person } = await setup();
+  const ana = await person("Ana");
+  const push = (changes) => call("/api/sync", { method: "POST", headers: ana.headers, body: { changes } });
+  const first = await push({
+    accounts: [{ id: "a1", name: "Ahorro Gabo", updated_at: now }, { id: "a2", name: "Ahorro Abi", updated_at: now }],
+    pots: [{ id: "p1", name: "Viajes", currency: "USD", account_id: "a1", account_ids: ["a1", "a2", "a1"], updated_at: now }],
+    transactions: [tx({ id: "t1", kind: "saving", currency: "USD", pot_id: "p1", pot_account_id: "a2", occurred_at: "2026-12-10T12:00:00Z" })],
+  });
+  assert.equal(first.status, 200, await first.clone().text());
+  const body = await first.json();
+  assert.equal(body.records.pots[0].account_ids, '["a1","a2"]', "stored as a JSON list without repeats");
+  assert.equal(body.records.transactions[0].pot_account_id, "a2");
+
+  // An older iPhone edits both without the new fields: they stay.
+  const old = await (await push({
+    pots: [{ id: "p1", name: "Viaje", currency: "USD", account_id: "a1", updated_at: now + 1 }],
+    transactions: [tx({ id: "t1", kind: "saving", currency: "USD", pot_id: "p1", amount_minor: 2000, occurred_at: "2026-12-10T12:00:00Z", updated_at: now + 1 })],
+  })).json();
+  assert.equal(old.records.pots[0].account_ids, '["a1","a2"]');
+  assert.equal(old.records.transactions[0].pot_account_id, "a2");
+  assert.equal((await push({ pots: [{ id: "p1", name: "x", currency: "USD", account_ids: Array.from({ length: 11 }, (_, i) => `a${i}`), updated_at: now + 2 }] })).status, 400);
+});

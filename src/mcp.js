@@ -4,11 +4,11 @@
 import { decide as decideCategory, detectRecurring, merchantKey, projectMonth, calibrate, trainCategoryModel } from "../public/insights.js";
 import { formatMinor } from "./export.js";
 import {
-  accountError, accountOut, balancesOf, categoryError, categoryName, dayIn, findAccount, findCategory, findRow, findSpace, loadData, localNow, localTxs, MAX_BATCH,
+  accountError, accountName, accountOut, balancesOf, categoryError, categoryName, dayIn, findAccount, findCategory, findRow, findSpace, loadData, localNow, localTxs, MAX_BATCH,
   parseWhen, result, signed, spaceError, spaceOut, spacesFor, str, t, toolError, txOut,
 } from "./mcp-common.js";
 import { accountDetail, MONEY_READ_TOOLS, MONEY_WRITE_TOOLS } from "./mcp-money.js";
-import { categoryOut, checkPot, KINDS, RECORD_WRITE_TOOLS } from "./mcp-records.js";
+import { categoryOut, checkPot, KINDS, RECORD_WRITE_TOOLS, setPotAccount } from "./mcp-records.js";
 import { verifyAccessToken } from "./oauth.js";
 import { DEFAULT_DAYS, IMPORT_KEY, importId, importKeys, LineError, maskCard, MAX_DAYS, MAX_LINES, normalizeLines, reconcile } from "./statements.js";
 import { push, ValidationError } from "./sync.js";
@@ -17,7 +17,7 @@ import { parseAmount } from "../public/money.js";
 export const MODERN_VERSIONS = ["2026-07-28"];
 export const LEGACY_VERSIONS = ["2025-11-25", "2025-06-18", "2025-03-26"];
 const VERSION_KEY = "io.modelcontextprotocol/protocolVersion";
-const SERVER_INFO = { name: "harina", version: "1.6.1" };
+const SERVER_INFO = { name: "harina", version: "1.7.0" };
 
 class RpcError extends Error {
   constructor(code, message, data, status = 200) {
@@ -87,6 +87,8 @@ function buildTransaction(args, { cfg, who, categories, accounts, pots }) {
   };
   const potCheck = checkPot(tx, pot);
   if (potCheck.error) return potCheck;
+  const where = setPotAccount(tx, pot, args.pot_account, accounts);
+  if (where.error) return where;
   if (moving) tx.category_id = null;
   return { tx, category: moving ? null : category, pot };
 }
@@ -363,6 +365,7 @@ const BASE_TOOLS = [
         note: str("note"),
         account: str("account"),
         pot: str("pot"),
+        pot_account: str("movement_pot_account"),
         space: str("space"),
       },
       required: ["amount"],
@@ -379,7 +382,7 @@ const BASE_TOOLS = [
         if (e instanceof ValidationError) return toolError(`${t("mcp.errors.invalid")} ${e.detail ?? ""}`.trim());
         throw e;
       }
-      return result({ added: { id: tx.id, amount: formatMinor(tx.amount_minor, tx.currency), currency: tx.currency, kind: tx.kind, category: categoryName(category), pot: pot?.name ?? null, date: tx.occurred_at } });
+      return result({ added: { id: tx.id, amount: formatMinor(tx.amount_minor, tx.currency), currency: tx.currency, kind: tx.kind, category: categoryName(category), pot: pot?.name ?? null, pot_account: accountName(accounts, tx.pot_account_id), date: tx.occurred_at } });
     },
   },
   {
@@ -405,6 +408,7 @@ const BASE_TOOLS = [
               note: str("note"),
               account: str("account"),
               pot: str("pot"),
+              pot_account: str("movement_pot_account"),
               card: str("line_card"),
               import_key: str("import_key", { pattern: "^[a-f0-9]{40}$" }),
             },
@@ -463,6 +467,7 @@ const BASE_TOOLS = [
               merchant: r.tx.merchant,
               category: categoryName(r.category),
               pot: r.pot?.name ?? null,
+              pot_account: accountName(accounts, r.tx.pot_account_id),
             });
           }
         }

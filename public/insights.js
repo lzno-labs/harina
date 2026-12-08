@@ -288,18 +288,37 @@ export function budgetStatus(budget, txs, month) {
   return { spent, left: budget.amount_minor - spent, ratio, level: ratio >= 1 ? "over" : ratio >= 0.8 ? "warn" : "ok" };
 }
 
-/** A pot's balance: savings minus withdrawals minus expenses paid from it. */
+/** The accounts where a pot's money is, in order (docs/design/pot-accounts.md). */
+export function potAccounts(pot) {
+  const ids = Array.isArray(pot.account_ids) ? pot.account_ids : pot.account_ids ? JSON.parse(pot.account_ids) : [];
+  return ids.length ? ids : pot.account_id ? [pot.account_id] : [];
+}
+
+/**
+ * A pot's balance: savings minus withdrawals minus expenses paid from it. `byAccount` splits it by
+ * the pot's accounts: each movement counts for its `pot_account_id`, or for the pot's only account
+ * when it has one; the rest is `unassigned`.
+ */
 export function potBalance(pot, txs) {
+  const accounts = potAccounts(pot);
+  const byAccount = Object.fromEntries(accounts.map((id) => [id, 0]));
   let saved = 0;
   let out = 0;
+  let unassigned = 0;
   for (const t of txs) {
     if (t.deleted || t.pot_id !== pot.id) continue;
-    if (t.kind === "saving") saved += t.amount_minor;
-    else if (t.kind === "withdrawal" || t.kind === "expense") out += t.amount_minor;
+    let sign = 0;
+    if (t.kind === "saving") (saved += t.amount_minor), (sign = 1);
+    else if (t.kind === "withdrawal" || t.kind === "expense") (out += t.amount_minor), (sign = -1);
+    if (!sign) continue;
+    // A movement for an account the pot no longer has stays unassigned until it is moved.
+    const acc = t.pot_account_id ? (t.pot_account_id in byAccount ? t.pot_account_id : null) : accounts.length === 1 ? accounts[0] : null;
+    if (acc) byAccount[acc] += sign * t.amount_minor;
+    else unassigned += sign * t.amount_minor;
   }
   const balance = saved - out;
   const goal = pot.goal_minor ?? null;
-  return { balance, saved, goal, progress: goal ? Math.max(0, Math.min(1, balance / goal)) : null };
+  return { balance, saved, goal, progress: goal ? Math.max(0, Math.min(1, balance / goal)) : null, byAccount, unassigned };
 }
 
 /**
