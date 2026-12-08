@@ -125,7 +125,7 @@ final class PlanToolsTests: XCTestCase {
         ]
         let c = PlanTools.cardCycle(mc, txs, now: at("2026-12-10"), calendar: utc)
         XCTAssertEqual(c, PlanTools.CardCycle(lastClosing: "2026-12-03", nextClosing: "2027-01-03", due: "2026-12-18", days: 8, status: .upcoming,
-                                spent: ["CRC": 2000, "USD": 300], statement: ["CRC": 6_532_065, "USD": 281_006]))
+                                spent: ["CRC": 2000, "USD": 300], closed: ["CRC": 1000], statement: ["CRC": 6_532_065, "USD": 281_006]))
         XCTAssertEqual(PlanTools.cardCycle(mc, txs, now: at("2026-12-16"), calendar: utc)?.status, .soon)
         XCTAssertEqual(PlanTools.cardCycle(mc, txs, now: at("2026-12-18"), calendar: utc)?.status, .today)
         let after = PlanTools.cardCycle(mc, txs, now: at("2026-12-20"), calendar: utc)

@@ -202,6 +202,8 @@ public enum PlanTools {
         public var status: DueStatus
         /// Spending since the last cut-off, per currency.
         public var spent: [String: Int64]
+        /// What the cycle that just closed spent, per currency.
+        public var closed: [String: Int64] = [:]
         /// The statement's balances when they are from on or after the last cut-off.
         public var statement: [String: Int64]?
     }
@@ -223,15 +225,19 @@ public enum PlanTools {
         let open = due >= today
         if !open { due = dueAfter(next) }
         let left = days(today, due, cal)
+        let lastParts = cal.dateComponents([.year, .month], from: last)
+        let prev = clampDay(lastParts.year ?? 0, (lastParts.month ?? 1) - 1, c, cal)
         var spent: [String: Int64] = [:]
+        var closed: [String: Int64] = [:]
         for t in txs where (t.deleted ?? 0) == 0 && t.kind == "expense" && t.account_id == account.id {
             guard let at = ISODate.date(t.occurred_at) else { continue }
             let day = cal.startOfDay(for: at)
             if day > last && day <= today { spent[t.currency, default: 0] += t.amount_minor }
+            else if day > prev && day <= last { closed[t.currency, default: 0] += t.amount_minor }
         }
         let statement = open && (account.balance_on.map { $0 >= ymd(last, cal) } ?? false) ? account.balanceMap : nil
         return CardCycle(lastClosing: ymd(last, cal), nextClosing: ymd(next, cal), due: ymd(due, cal), days: left,
-                         status: left == 0 ? .today : left <= 3 ? .soon : .upcoming, spent: spent, statement: statement)
+                         status: left == 0 ? .today : left <= 3 ? .soon : .upcoming, spent: spent, closed: closed, statement: statement)
     }
 
     // MARK: loans

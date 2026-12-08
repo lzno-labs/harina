@@ -482,7 +482,8 @@ export function yearlyStatus(item, now = new Date()) {
 /**
  * A card's cycle: last and next cut-off, the due date of the open statement (the due day after the
  * last cut-off, or after the next one once that passed), spending since the last cut-off per
- * currency, and the statement's balances when they are from on or after the last cut-off.
+ * currency, what the cycle that just closed spent (`closed`), and the statement's balances when
+ * they are from on or after the last cut-off.
  */
 export function cardCycle(account, txs, now = new Date()) {
   const c = account.closing_day;
@@ -497,11 +498,14 @@ export function cardCycle(account, txs, now = new Date()) {
   const open = due >= today;
   if (!open) due = dueAfter(next);
   const days = daysBetween(today, due);
+  const prev = clampDay(last.getFullYear(), last.getMonth() - 1, c);
   const spent = {};
+  const closed = {};
   for (const t of txs) {
     if (t.deleted || t.kind !== "expense" || t.account_id !== account.id) continue;
     const day = startOfDay(new Date(t.occurred_at));
     if (day > last && day <= today) spent[t.currency] = (spent[t.currency] ?? 0) + t.amount_minor;
+    else if (day > prev && day <= last) closed[t.currency] = (closed[t.currency] ?? 0) + t.amount_minor;
   }
   const statement = open && account.balance_on && account.balance_on >= ymd(last) ? parseBalances(account.balances) : null;
   return {
@@ -511,6 +515,7 @@ export function cardCycle(account, txs, now = new Date()) {
     days,
     status: days === 0 ? "today" : days <= 3 ? "soon" : "upcoming",
     spent,
+    closed,
     statement,
   };
 }

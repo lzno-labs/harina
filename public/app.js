@@ -395,13 +395,13 @@ const NAV = [
   ["#/", "home", "nav.month"],
   ["#/movimientos", "list", "nav.movements"],
   ["#/nuevo", "plus", "nav.add"],
-  ["#/revisar", "inbox", "nav.review"],
+  ["#/plan", "calendar", "nav.plan"],
   ["#/ajustes", "settings", "nav.settings"],
 ];
 
 function shell() {
   const pending = liveTx().filter(needsReview).length;
-  const badge = (href) => (href === "#/revisar" && pending ? h("span", { class: "dot num", text: String(pending) }) : null);
+  const badge = (href) => (href === "#/movimientos" && pending ? h("span", { class: "dot num", text: String(pending) }) : null);
   const side = h(
     "nav",
     { class: "side", "aria-label": t("app.name") },
@@ -424,7 +424,14 @@ function shell() {
 
 function markNav() {
   const hash = location.hash || "#/";
-  const base = hash.startsWith("#/editar") ? "#/movimientos" : hash.startsWith("#/ajustes") ? "#/ajustes" : hash;
+  // docs/design/ux-journeys.md, phase 2: the review queue belongs to Movements, the money tools to Plan.
+  const base = hash.startsWith("#/editar") || hash === "#/revisar"
+    ? "#/movimientos"
+    : hash.startsWith("#/ajustes")
+      ? "#/ajustes"
+      : hash.startsWith("#/plan") || hash === "#/pagos" || hash === "#/fijos"
+        ? "#/plan"
+        : hash;
   for (const a of document.querySelectorAll(".side a, .tabbar a")) {
     if (a.getAttribute("href") === base) a.setAttribute("aria-current", "page");
     else a.removeAttribute("aria-current");
@@ -433,7 +440,7 @@ function markNav() {
 
 function render(...content) {
   const hash = location.hash || "#/";
-  const spaceless = hash.startsWith("#/ajustes") && !/^#\/ajustes\/(categorias|tarjetas|automatica|sobres|ahorros|recordatorios|anuales)$/.test(hash);
+  const spaceless = hash.startsWith("#/ajustes") && !/^#\/ajustes\/(categorias|tarjetas|automatica)$/.test(hash);
   main.replaceChildren(h("div", { class: "fade-in" }, spaceless ? null : spaceSwitcher(), ...content));
   markNav();
   window.scrollTo(0, 0);
@@ -752,7 +759,7 @@ function viewMonth() {
     ),
     // The order follows the questions (docs/design/ux-journeys.md): how am I doing, what do I have to
     // do, where does the money go; the rest only when it has something to say.
-    h("div", { class: "grid dash" }, startCard(), nudgeCard(cur), h("div", { class: "grid" }, hero, todayCard(), budgetsCard(cur), chart), h("div", { class: "grid" }, catCard, potsCard(), debtsCard()), recentCard),
+    h("div", { class: "grid dash" }, tabsNotice(), startCard(), closeCard(), nudgeCard(cur), h("div", { class: "grid" }, hero, todayCard(), homeCard(), budgetsCard(cur), chart), h("div", { class: "grid" }, catCard, potsCard(), debtsCard()), recentCard),
   );
 }
 
@@ -808,7 +815,7 @@ function nudgeCard(cur) {
   }
   const income = liveTx().some((tx) => tx.kind === "income" && localMonth(tx.occurred_at) === ym);
   if (!live(state.pots).length && income && !dismissed(seenKey(`pot:${state.space}`))) {
-    return card(`pot:${state.space}`, t("nudge.potTitle"), t("nudge.potText"), h("a", { class: "btn primary", href: "#/ajustes/ahorros", text: t("nudge.potCreate") }));
+    return card(`pot:${state.space}`, t("nudge.potTitle"), t("nudge.potText"), h("a", { class: "btn primary", href: "#/plan/ahorros", text: t("nudge.potCreate") }));
   }
   return null;
 }
@@ -837,10 +844,15 @@ function startCard() {
     viewMonth();
   };
   iphone ??= state.startIphone ?? null;
+  // Someone who joined a shared space (phase 3) starts with their own accounts and personal plan;
+  // the shared categories are already there.
+  const partner = currentSpace()?.kind === "personal" && state.spaces.some((sp) => sp.kind === "shared" && (sp.members?.length ?? 0) > 1);
   const steps = [
-    ["categories", live(state.categories).some((c) => c.updated_at > 0) || state.categories.size > 7, "#/ajustes/categorias"],
+    ...(partner
+      ? [["accounts", live(state.accounts).length > 0, "#/ajustes/tarjetas"], ["plan", live(state.plan_lines).length > 0, "#/plan"]]
+      : [["categories", live(state.categories).some((c) => c.updated_at > 0) || state.categories.size > 7, "#/ajustes/categorias"]]),
     ...(iphone === "no"
-      ? [["first", liveTx().length > 0, "#/nuevo"], ["assistant", state.connections > 0, "#/ajustes/conexiones"], ["plan", live(state.plan_lines).length > 0, "#/plan"]]
+      ? [["first", liveTx().length > 0, "#/nuevo"], ["assistant", state.connections > 0, "#/ajustes/conexiones"], ...(partner ? [] : [["plan", live(state.plan_lines).length > 0, "#/plan"]])]
       : iphone === "yes"
         ? [["link", state.devices.length > 0, "#/ajustes/iphones"], ["capture", capture, null], ["first", liveTx().length > 0, "#/nuevo"]]
         : [["first", liveTx().length > 0, "#/nuevo"]]),
@@ -946,19 +958,101 @@ const openOnClick = (open) => ({
 
 /** Envelopes of this month in the summary's currency (docs/design/budgets-reminders-savings.md). */
 function budgetsCard(cur) {
-  // In the summary only the envelopes at 80 % or more: the rest are fine and live in their page.
+  // In the summary only what is at 80 % or more: plan lines with categories (the envelopes,
+  // docs/design/ux-journeys.md), then the envelopes from before that no line covers.
   const txs = liveTx();
-  const list = live(state.budgets).filter((b) => b.currency === cur).map((b) => ({ b, st: budgetStatus(b, txs, state.month) })).filter(({ st }) => st.level !== "ok");
+  const lines = live(state.plan_lines).filter((l) => l.month === state.month && l.currency === cur);
+  const st = planStatus(lines, [], txs, state.month);
+  const covered = new Set(lines.filter((l) => st.lineStatus[l.id]).flatMap((l) => ids(l.category_ids)));
+  const list = [
+    ...lines.filter((l) => st.lineStatus[l.id]).map((l) => ({ name: l.name, total: l.amount_minor, s: st.lineStatus[l.id], open: () => editPlanLine(l, router) })),
+    ...live(state.budgets)
+      .filter((b) => b.currency === cur && !ids(b.category_ids).every((id) => covered.has(id)))
+      .map((b) => ({ name: b.name, total: b.amount_minor, s: budgetStatus(b, txs, state.month), open: () => editBudget(b, router) })),
+  ].filter(({ s: x }) => x.level !== "ok");
   if (!list.length) return null;
   return h("section", { class: "card" },
-    h("div", { class: "card-head" }, h("h2", { text: t("budgets.attention") }), h("a", { href: "#/ajustes/sobres", text: t("month.seeAll") })),
-    list.map(({ b, st }) => {
-      return h("div", { class: `meter ${st.level} tappable`, ...openOnClick(() => editBudget(b, router)) },
-        h("div", { class: "meter-head" }, h("b", { text: b.name }),
-          h("span", { class: "num", text: st.left >= 0 ? t("budgets.left", { amount: money(st.left, cur) }) : t("budgets.over", { amount: money(-st.left, cur) }) })),
-        h("div", { class: "bar" }, h("span", { pct: Math.min(100, Math.round(st.ratio * 100)) })),
-        h("small", { class: "num", text: t("budgets.of", { spent: money(st.spent, cur), total: money(b.amount_minor, cur) }) }));
+    h("div", { class: "card-head" }, h("h2", { text: t("budgets.attention") }), h("a", { href: "#/plan/sobres", text: t("month.seeAll") })),
+    list.map(({ name, total, s: x, open }) =>
+      h("div", { class: `meter ${x.level} tappable`, ...openOnClick(open) },
+        h("div", { class: "meter-head" }, h("b", { text: name }),
+          h("span", { class: "num", text: x.left >= 0 ? t("budgets.left", { amount: money(x.left, cur) }) : t("budgets.over", { amount: money(-x.left, cur) }) })),
+        h("div", { class: "bar" }, h("span", { pct: Math.min(100, Math.round(x.ratio * 100)) })),
+        h("small", { class: "num", text: t("budgets.of", { spent: money(x.spent, cur), total: money(total, cur) }) }))));
+}
+
+/**
+ * Phase 3 (docs/design/ux-journeys.md): in the first days of a month, how the last one closed
+ * against its plan, the lines that went over, and the plan carried forward at what was spent.
+ */
+function closeCard() {
+  const now = new Date();
+  if (state.month !== monthOf(now) || now.getDate() > 10) return null;
+  const prev = shiftMonth(state.month, -1);
+  const key = `harina.close.${state.space}.${prev}`;
+  if (dismissed(key)) return null;
+  const all = live(state.plan_lines);
+  const prevLines = all.filter((l) => l.month === prev);
+  const st = planStatus(prevLines, live(state.yearly_expenses), liveTx(), prev);
+  const rows = st.byCurrency.filter((c) => c.level !== "none");
+  if (!rows.length) return null;
+  const over = prevLines.filter((l) => st.lineStatus[l.id]?.level === "over").sort((x, y) => st.lineStatus[x.id].left - st.lineStatus[y.id].left).slice(0, 3);
+  const planned = all.some((l) => l.month === state.month);
+  const leftover = rows.some((c) => c.estimatedClose > 0);
+  return h("section", { class: "card span month-close" },
+    h("div", { class: "card-head" },
+      h("h2", { text: t("close.title", { month: fmtMonthName(prev) }) }),
+      h("button", { class: "link-btn", text: t("close.hide"), onclick: () => (dismiss(key), viewMonth()) })),
+    rows.map((c) =>
+      h("div", { class: "row" },
+        h("div", { class: "grow" }, h("b", { text: t(`close.level.${c.level}`) }), h("span", { class: "num", text: t("close.planned", { amount: money(c.plannedClose, c.currency) }) })),
+        h("b", { class: `num ${c.level}`, text: money(c.estimatedClose, c.currency) }))),
+    over.length
+      ? [h("p", { class: "group-title", text: t("close.over") }),
+        over.map((l) => h("div", { class: "row" }, h("span", { class: "grow", text: l.name }), h("span", { class: "num warn-text", text: t("budgets.over", { amount: money(-st.lineStatus[l.id].left, l.currency) }) })))]
+      : null,
+    h("div", { class: "actions-row" },
+      planned ? null : h("button", {
+        class: "btn primary",
+        onclick: () => guarded(async () => {
+          const rows2 = copyPlan(all, state.month, () => crypto.randomUUID(), st.actual);
+          const r = await api("/api/sync", { method: "POST", body: { changes: { plan_lines: rows2.map((x) => ({ ...x, space_id: state.space, updated_at: Date.now() })) } } });
+          applyRecords(r.records);
+          toast(t("close.copied"));
+          viewMonth();
+        }),
+      }, icon("plus"), t("close.copy", { month: fmtMonthName(state.month) })),
+      leftover ? h("a", { class: "btn", href: "#/plan/ahorros", text: t("close.save") }) : null),
+    planned ? null : h("small", { class: "muted", text: t("close.copyHint") }));
+}
+
+/** Phase 3: from a personal space, one line per shared space: its plan and what is due there this week. */
+function homeCard() {
+  if (currentSpace()?.kind !== "personal") return null;
+  const shared = state.spaces.filter((sp) => sp.kind === "shared");
+  if (!shared.length) return null;
+  const ym = monthOf(new Date());
+  return h("section", { class: "card home-line" },
+    shared.map((sp) => {
+      const of = (entity) => [...state.all[entity].values()].filter((r) => r.space_id === sp.id && !r.deleted);
+      const st = planStatus(of("plan_lines").filter((l) => l.month === ym), of("yearly_expenses"), of("transactions"), ym);
+      const c = st.byCurrency.find((x) => x.level !== "none");
+      const due = of("reminders").filter((r) => { const x = reminderStatus(r); return x.status !== "paid" && x.days <= 7; }).length
+        + of("yearly_expenses").filter((y) => { const x = yearlyStatus(y); return x.status !== "paid" && x.days <= 7; }).length;
+      const text = [c ? t(`home.level.${c.level}`, { amount: money(c.estimatedClose, c.currency) }) : null, due ? t("home.due", { count: due }) : null].filter(Boolean).join(" · ") || t("home.nothing");
+      return h("button", { type: "button", class: "row row-btn", onclick: () => selectSpace(sp.id) },
+        h("span", { class: "tile sm", bg: "linear-gradient(135deg, #22c58b, #0ea5a4)" }, icon("users")),
+        h("div", { class: "grow" }, h("b", { text: spaceName(sp) }), h("span", { class: "num", text })),
+        h("span", { class: "go" }, icon("right")));
     }));
+}
+
+/** Phase 2: once, for people who used the old tabs. */
+function tabsNotice() {
+  if (dismissed("harina.tabs2") || !liveTx().some((tx) => tx.occurred_at < "2026-12-09")) return null;
+  return h("section", { class: "card span notice" },
+    h("p", { text: t("month.tabsMoved") }),
+    h("button", { class: "link-btn", text: t("month.gotIt"), onclick: () => (dismiss("harina.tabs2"), viewMonth()) }));
 }
 
 function potsCard() {
@@ -966,7 +1060,7 @@ function potsCard() {
   if (!list.length) return null;
   const txs = liveTx();
   return h("section", { class: "card" },
-    h("div", { class: "card-head" }, h("h2", { text: t("pots.title") }), h("a", { href: "#/ajustes/ahorros", text: t("month.seeAll") })),
+    h("div", { class: "card-head" }, h("h2", { text: t("pots.title") }), h("a", { href: "#/plan/ahorros", text: t("month.seeAll") })),
     list.map((p) => {
       const b = potBalance(p, txs);
       return h("div", { class: "meter ok tappable", ...openOnClick(() => editPot(p, router)) },
@@ -1016,8 +1110,15 @@ function payments() {
     const st = reminderStatus(r);
     return { days: st.days, paid: st.status === "paid", amount: r.amount_minor ? { [r.currency ?? "CRC"]: r.amount_minor } : null, el: reminderRow(r, st) };
   });
+  const d = new Date();
+  const today = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
   const cards = live(state.accounts).filter((a) => a.kind === "card").map((a) => ({ a, c: cardCycle(a, txs) })).filter(({ c }) => c)
-    .map(({ a, c }) => ({ days: c.days, paid: false, amount: c.statement ?? c.spent, el: cardRow(a, c) }));
+    .map(({ a, c }) => {
+      // Phase 3: the two days after a card's cut-off, its row says what to pay and how to check the statement.
+      const sinceCut = Math.round((Date.parse(today) - Date.parse(c.lastClosing)) / 86400000);
+      const cut = sinceCut >= 0 && sinceCut <= 2;
+      return { days: cut ? 0 : c.days, paid: false, amount: c.statement ?? c.spent, el: cut ? cardCutRow(a, c) : cardRow(a, c) };
+    });
   const yearly = live(state.yearly_expenses).map((y) => {
     const st = yearlyStatus(y);
     return { days: st.days, paid: st.status === "paid", amount: { [y.currency]: y.amount_minor }, el: yearlyRow(y, st) };
@@ -1066,8 +1167,8 @@ function viewPayments() {
     ...group(t("payments.paid"), all.filter((p) => p.paid)),
     h("div", { class: "actions-row" }, h("button", { class: "btn primary", onclick: () => editReminder(null, viewPayments) }, icon("plus"), t("reminders.create"))),
     h("div", { class: "chips wrap" },
-      h("a", { class: "chip", href: "#/ajustes/recordatorios", text: t("reminders.title") }),
-      h("a", { class: "chip", href: "#/ajustes/anuales", text: t("yearly.title") }),
+      h("a", { class: "chip", href: "#/plan/recordatorios", text: t("reminders.title") }),
+      h("a", { class: "chip", href: "#/plan/anuales", text: t("yearly.title") }),
       h("a", { class: "chip", href: "#/fijos", text: t("fixed.title") }),
       h("a", { class: "chip", href: "#/ajustes/tarjetas", text: t("payments.cards") })),
     h("p", { class: "eyebrow", text: t("payments.hint") }),
@@ -1205,7 +1306,14 @@ function viewMovements() {
     ),
   );
   draw();
-  render(h("div", { class: "page-head" }, h("h1", { text: t("movements.title") })), h("label", { class: "search" }, icon("search"), search), chips, listBox);
+  const pending = liveTx().filter(needsReview).length;
+  const inbox = pending
+    ? h("a", { class: "inbox", href: "#/revisar" },
+        h("span", { class: "tile" }, icon("inbox")),
+        h("div", {}, h("b", { text: t("month.reviewTitle", { count: pending }) }), h("span", { text: t("month.reviewSub") })),
+        h("span", { class: "go" }, icon("right")))
+    : null;
+  render(h("div", { class: "page-head" }, h("h1", { text: t("movements.title") })), inbox, h("label", { class: "search" }, icon("search"), search), chips, listBox);
 }
 
 // ---------- composer ----------
@@ -1483,7 +1591,7 @@ function viewReview() {
 
 function refreshBadge() {
   const n = liveTx().filter(needsReview).length;
-  for (const a of document.querySelectorAll('a[href="#/revisar"]')) {
+  for (const a of document.querySelectorAll('.side a[href="#/movimientos"], .tabbar a[href="#/movimientos"]')) {
     a.querySelector(".dot")?.remove();
     if (n) a.append(h("span", { class: "dot num", text: String(n) }));
   }
@@ -1990,23 +2098,32 @@ function editReminder(r, onchange) {
 }
 
 function budgetsPage(rerender) {
+  // docs/design/ux-journeys.md: the envelopes are this month's plan lines with categories; the
+  // envelopes made before that keep working below them.
   const txs = liveTx();
-  const list = live(state.budgets);
+  const month = monthOf(new Date());
+  const lines = live(state.plan_lines).filter((l) => l.month === month && l.kind === "expense");
+  const st = planStatus(lines, [], txs, month);
+  const names = (v) => ids(v).map((id) => state.categories.get(id)).filter((c) => c && !c.deleted).map(categoryName).join(", ");
+  const meter = (name, x, total, cur, cats, onclick) =>
+    h("button", { type: "button", class: `row row-btn meter ${x.level}`, onclick },
+      h("div", { class: "grow" },
+        h("div", { class: "meter-head" }, h("b", { text: name }), h("span", { class: "num", text: t("budgets.of", { spent: money(x.spent, cur), total: money(total, cur) }) })),
+        h("div", { class: "bar" }, h("span", { pct: Math.min(100, Math.round(x.ratio * 100)) })),
+        h("small", { text: cats })),
+      h("span", { class: "go" }, icon("edit")));
+  const envelopes = lines.filter((l) => st.lineStatus[l.id]);
+  const old = live(state.budgets);
   return [
+    h("p", { class: "group-title", text: t("budgets.inPlan", { month: fmtMonthName(month) }) }),
     h("div", { class: "group" },
-      list.length ? null : h("div", { class: "row" }, h("span", { class: "muted", text: t("budgets.empty") })),
-      list.map((b) => {
-        const st = budgetStatus(b, txs, monthOf(new Date()));
-        // Categories deleted after the envelope was made are left out of the list.
-        const names = JSON.parse(b.category_ids).map((id) => state.categories.get(id)).filter((c) => c && !c.deleted).map(categoryName).join(", ");
-        return h("button", { type: "button", class: `row row-btn meter ${st.level}`, onclick: () => editBudget(b, rerender) },
-          h("div", { class: "grow" },
-            h("div", { class: "meter-head" }, h("b", { text: b.name }), h("span", { class: "num", text: t("budgets.of", { spent: money(st.spent, b.currency), total: money(b.amount_minor, b.currency) }) })),
-            h("div", { class: "bar" }, h("span", { pct: Math.min(100, Math.round(st.ratio * 100)) })),
-            h("small", { text: names })),
-          h("span", { class: "go" }, icon("edit")));
-      }),
-      h("div", { class: "row" }, h("button", { class: "btn block", onclick: () => editBudget(null, rerender) }, icon("plus"), t("budgets.create")))),
+      envelopes.length ? null : h("div", { class: "row" }, h("span", { class: "muted", text: t("budgets.empty") })),
+      envelopes.map((l) => meter(l.name, st.lineStatus[l.id], l.amount_minor, l.currency, names(l.category_ids), () => editPlanLine(l, rerender))),
+      h("div", { class: "row" }, h("button", { class: "btn block", onclick: () => editPlanLine({ kind: "expense", month, priority: 3 }, rerender, true) }, icon("plus"), t("budgets.create")))),
+    old.length
+      ? [h("p", { class: "group-title", text: t("budgets.older") }),
+        h("div", { class: "group" }, old.map((b) => meter(b.name, budgetStatus(b, txs, month), b.amount_minor, b.currency, names(b.category_ids), () => editBudget(b, rerender))))]
+      : null,
     h("p", { class: "eyebrow", text: t("budgets.hint") }),
   ];
 }
@@ -2227,6 +2344,18 @@ function cardRow(a, c) {
       h("span", { class: "num", text: [when, amount ? t(c.statement ? "cards.statement" : "cards.spent", { amount }) : null].filter(Boolean).join(" · ") })));
 }
 
+/** A card that just cut: what to pay by when, and how to check the statement with the assistant. */
+function cardCutRow(a, c) {
+  // The statement's balance when it was saved after the cut-off, or what the closed cycle spent.
+  const amount = amountsText(c.statement ?? c.closed);
+  return h("div", { class: "row reminder today cut" },
+    h("span", { class: "tile sm", bg: "linear-gradient(135deg, #4c8dff, #6a5cff)" }, icon("card")),
+    h("div", { class: "grow" },
+      h("b", { text: t("cards.cut", { name: a.name }) }),
+      h("span", { class: "num", text: amount ? t("cards.cutPay", { amount, date: fmtDay(c.due) }) : t("cards.cutNothing") }),
+      h("details", {}, h("summary", { text: t("cards.reconcile") }), h("p", { class: "muted", text: t("cards.reconcileHow") }))));
+}
+
 function yearlyRow(y, st = yearlyStatus(y), tap = true) {
   const when = st.status === "paid" ? t("yearly.paid") : st.status === "this_month" ? t("yearly.thisMonth") : st.status === "late" ? t("yearly.late") : t("yearly.inMonth", { month: fmtMonthName(st.due.slice(0, 7)) });
   const tone = st.status === "late" ? "late" : st.status === "this_month" ? "today" : st.status;
@@ -2251,7 +2380,7 @@ function debtsCard() {
   const loans = live(state.accounts).filter((a) => a.kind === "loan");
   if (!loans.length) return null;
   return h("section", { class: "card" },
-    h("div", { class: "card-head" }, h("h2", { text: t("loans.title") }), h("a", { href: "#/ajustes/tarjetas", text: t("month.seeAll") })),
+    h("div", { class: "card-head" }, h("h2", { text: t("loans.title") }), h("a", { href: "#/plan/deudas", text: t("month.seeAll") })),
     loans.map((a) => {
       const p = loanProjection(a);
       const bal = balancesOf(a)[a.currency];
@@ -2289,6 +2418,7 @@ function viewPlan() {
         h("button", { class: "icon-btn", "aria-label": t("month.previous"), onclick: () => ((state.month = shiftMonth(state.month, -1)), viewPlan()) }, icon("left")),
         h("strong", { text: fmtMonth(month) }),
         h("button", { class: "icon-btn", "aria-label": t("month.next"), onclick: () => ((state.month = shiftMonth(state.month, 1)), viewPlan()) }, icon("right")))),
+    planLinks(),
     h("div", { class: "grid two-up" },
       st.byCurrency.map((c) =>
         // docs/design/ux-journeys.md: the estimated close is the number; planned and «so far» explain it.
@@ -2299,7 +2429,8 @@ function viewPlan() {
           h("small", { class: "num", text: t("plan.soFarDetail", { income: money(c.actualIncome, c.currency), spent: money(c.actualSpent, c.currency), unplanned: money(c.unplanned, c.currency) }) })))),
     canCopy ? h("section", { class: "card" }, h("p", { text: t("plan.emptyCopy", { month: fmtMonthName(prevMonth) }) }),
       h("button", { class: "btn primary", onclick: () => guarded(async () => {
-        const rows = copyPlan(all, month, () => crypto.randomUUID());
+        // A line that went over starts at what was really spent (docs/design/ux-journeys.md, phase 3).
+        const rows = copyPlan(all, month, () => crypto.randomUUID(), planStatus(all.filter((l) => l.month === prevMonth), [], liveTx(), prevMonth).actual);
         const r = await api("/api/sync", { method: "POST", body: { changes: { plan_lines: rows.map((x) => ({ ...x, space_id: state.space, updated_at: Date.now() })) } } });
         applyRecords(r.records);
         rerender();
@@ -2310,7 +2441,12 @@ function viewPlan() {
     yearly.length ? [h("p", { class: "group-title", text: t("yearly.title") }), h("div", { class: "group" }, h("div", { class: "row" }, h("div", { class: "grow" }, h("b", { text: t("plan.setAside") }), h("span", { text: t("plan.setAsideHint") })), h("b", { class: "num", text: Object.entries(yearlySetAside(yearly)).map(([c, v]) => money(v, c)).join(" + ") })))] : null,
     h("div", { class: "actions-row" },
       h("button", { class: "btn primary", onclick: () => editPlanLine({ kind: "expense", month }, rerender, true) }, icon("plus"), t("plan.addExpense")),
-      h("button", { class: "btn", onclick: () => editPlanLine({ kind: "income", month }, rerender, true) }, icon("plus"), t("plan.addIncome"))),
+      h("button", { class: "btn", onclick: () => editPlanLine({ kind: "income", month }, rerender, true) }, icon("plus"), t("plan.addIncome")),
+      // Phase 3: each person's plan includes their share of a shared space.
+      currentSpace()?.kind === "personal"
+        ? state.spaces.filter((sp) => sp.kind === "shared").map((sp) =>
+            h("button", { class: "btn", onclick: () => editPlanLine({ kind: "expense", month, priority: 1, name: t("plan.shareName", { name: spaceName(sp) }) }, rerender, true) }, icon("users"), t("plan.addShare", { name: spaceName(sp) })))
+        : null),
     h("p", { class: "eyebrow", text: t("plan.hint") }),
   );
 }
@@ -2416,7 +2552,54 @@ function yearlyPage(rerender) {
 ICONS.calendar = "M8 2v4M16 2v4M3 10h18M5 4h14a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2z";
 
 /** Settings as a short list; each area opens on its own page (#/ajustes/<area>). */
-const SETTINGS_PAGES = ["cuenta", "espacios", "categorias", "tarjetas", "automatica", "sobres", "ahorros", "recordatorios", "anuales", "iphones", "conexiones", "datos"];
+const SETTINGS_PAGES = ["cuenta", "espacios", "categorias", "tarjetas", "automatica", "iphones", "conexiones", "datos"];
+
+/** The pages of the Plan tab (docs/design/ux-journeys.md, phase 2): title and content. */
+const PLAN_PAGES = {
+  sobres: ["budgets.title", (r) => budgetsPage(r)],
+  ahorros: ["pots.title", (r) => potsPage(r)],
+  recordatorios: ["reminders.title", (r) => remindersPage(r)],
+  anuales: ["yearly.title", (r) => yearlyPage(r)],
+  deudas: ["loans.title", (r) => debtsPage(r)],
+};
+
+function viewPlanPage(page) {
+  const [titleKey, build] = PLAN_PAGES[page];
+  render(
+    h("div", { class: "page-head sub-head" }, h("a", { class: "back", href: "#/plan" }, icon("left"), t("plan.title")), h("h1", { text: t(titleKey) })),
+    h("div", { class: "settings-page" }, build(() => viewPlanPage(page))),
+  );
+}
+
+/** The Plan tab's other pages, under the month's plan. */
+function planLinks() {
+  const link = (href, ic, key) => h("a", { class: "plan-link", href }, icon(ic), h("span", { text: t(key) }));
+  return h("nav", { class: "plan-links", "aria-label": t("plan.more") },
+    link("#/pagos", "bell", "payments.title"),
+    link("#/plan/sobres", "inbox", "budgets.title"),
+    link("#/plan/ahorros", "piggy", "pots.title"),
+    link("#/plan/deudas", "home", "loans.title"),
+    link("#/plan/anuales", "calendar", "yearly.title"));
+}
+
+/** #/plan/deudas: loans with their balance and when they end. */
+function debtsPage(rerender) {
+  const loans = live(state.accounts).filter((a) => a.kind === "loan");
+  return [
+    h("div", { class: "group" },
+      loans.length ? null : h("div", { class: "row" }, h("span", { class: "muted", text: t("loans.empty") })),
+      loans.map((a) => {
+        const p = loanProjection(a);
+        const bal = balancesOf(a)[a.currency];
+        return h("button", { type: "button", class: "row row-btn", onclick: () => editAccount(a, rerender) },
+          h("div", { class: "grow" }, h("b", { text: a.name }),
+            h("span", { class: "num", text: !p ? t("loans.needData") : p.never ? t("loans.never") : t("loans.payoff", { month: fmtMonth(p.payoff), months: p.months }) })),
+          h("b", { class: "num", text: bal ? money(bal, a.currency) : "" }));
+      }),
+      h("div", { class: "row" }, h("button", { class: "btn block", onclick: () => editAccount({ kind: "loan" }, rerender) }, icon("plus"), t("loans.add")))),
+    h("p", { class: "eyebrow", text: t("loans.hint") }),
+  ];
+}
 
 async function viewSettings(page = null) {
   const [{ devices }, { connections }] = await Promise.all([api("/api/devices"), api("/api/connections")]);
@@ -2527,10 +2710,6 @@ async function viewSettings(page = null) {
   }
 
   if (page === "automatica") return sub("auto.title", autoCategoryGroup());
-  if (page === "sobres") return sub("budgets.title", budgetsPage(rerender));
-  if (page === "ahorros") return sub("pots.title", potsPage(rerender));
-  if (page === "recordatorios") return sub("reminders.title", remindersPage(rerender));
-  if (page === "anuales") return sub("yearly.title", yearlyPage(rerender));
   if (page === "conexiones") return sub("connections.title", connectionsGroup(connections, rerender));
   if (page === "iphones") {
     return sub("devices.title",
@@ -2622,17 +2801,12 @@ async function viewSettings(page = null) {
           h("b", { text: me?.name || t("settings.noName") }),
           h("span", { text: me?.hasPasskey ? new URL(state.origin).host : t("passkeys.missingTitle") })),
         h("span", { class: "go" }, icon("right"))),
-      h("p", { class: "group-title", text: t("settings.money") }),
+      h("p", { class: "group-title", text: t("settings.setup") }),
       h("div", { class: "group" },
         link("#/ajustes/espacios", "users", "#22c58b", "#0ea5a4", t("spaces.title"), state.spaces.map(spaceName).join(", ")),
         link("#/ajustes/categorias", "tag", "#ff8a4c", "#ff5f6d", t("categories.title"), String(live(state.categories).length)),
         link("#/ajustes/tarjetas", "card", "#4c8dff", "#6a5cff", t("accounts.title"), String(live(state.accounts).length)),
         link("#/ajustes/automatica", "spark", "#ffb547", "#ff7a45", t("auto.title"), auto),
-        link("#/ajustes/sobres", "inbox", "#a77bff", "#d061ff", t("budgets.title"), String(live(state.budgets).length)),
-        link("#/ajustes/ahorros", "piggy", "#22d3ee", "#0891b2", t("pots.title"), String(live(state.pots).length)),
-        link("#/ajustes/recordatorios", "bell", "#ffb547", "#ff7a45", t("reminders.title"), String(live(state.reminders).length)),
-        link("#/ajustes/anuales", "calendar", "#22c58b", "#0ea5a4", t("yearly.title"), String(live(state.yearly_expenses).length)),
-        link("#/plan", "list", "#ff8a4c", "#ff5f6d", t("plan.title"), null),
       ),
       h("p", { class: "group-title", text: t("settings.devicesAndApps") }),
       h("div", { class: "group" },
@@ -2668,6 +2842,11 @@ function router() {
   if (hash === "#/pagos") return viewPayments();
   if (hash === "#/plan") return viewPlan();
   if (hash === "#/revisar") return viewReview();
+  const planPage = hash.match(/^#\/plan\/([a-z]+)$/);
+  if (planPage && PLAN_PAGES[planPage[1]]) return viewPlanPage(planPage[1]);
+  // The money tools moved from Ajustes to Plan; old links still land.
+  const moved = hash.match(/^#\/ajustes\/(sobres|ahorros|recordatorios|anuales)$/);
+  if (moved) return (location.hash = `#/plan/${moved[1]}`);
   const settings = hash.match(/^#\/ajustes(?:\/([a-z]+))?$/);
   if (settings) return guarded(() => viewSettings(SETTINGS_PAGES.includes(settings[1]) ? settings[1] : null));
   return viewMonth();

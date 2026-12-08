@@ -166,7 +166,7 @@ test("card cycle: cut-off, due date, spending since the cut-off and the statemen
     tx({ id: "4", account_id: "other", amount_minor: 9999, occurred_at: "2026-12-05T10:00:00" }),
   ];
   const c = cardCycle(mc, txs, at("2026-12-10"));
-  assert.deepEqual(c, { lastClosing: "2026-12-03", nextClosing: "2027-01-03", due: "2026-12-18", days: 8, status: "upcoming", spent: { CRC: 2000, USD: 300 }, statement: { CRC: 6532065, USD: 281006 } });
+  assert.deepEqual(c, { lastClosing: "2026-12-03", nextClosing: "2027-01-03", due: "2026-12-18", days: 8, status: "upcoming", spent: { CRC: 2000, USD: 300 }, closed: { CRC: 1000 }, statement: { CRC: 6532065, USD: 281006 } });
   assert.equal(cardCycle(mc, txs, at("2026-12-16")).status, "soon");
   assert.equal(cardCycle(mc, txs, at("2026-12-18")).status, "today");
   const after = cardCycle(mc, txs, at("2026-12-20"));
