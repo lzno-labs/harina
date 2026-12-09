@@ -34,13 +34,24 @@ struct AddMovementIntent: AppIntent {
         guard minor > 0 else { throw $amount.needsValueError(IntentDialog("voice.ask.amount")) }
 
         let context = Store.container.mainContext
+        let merchant = String(concept.trimmingCharacters(in: .whitespacesAndNewlines).prefix(200))
+        // The space this merchant went to last time, else personal (docs/design/one-view.md).
+        let history = ((try? context.fetch(FetchDescriptor<Movement>(predicate: #Predicate { $0.deleted == false }))) ?? []).map(\.dto)
+        let guess = CrossSpace.suggestSpace(history, merchant: merchant).map { Spaces.local($0) } ?? Spaces.current
+        let space = Spaces.all.contains(guess) ? guess : Spaces.current
+        // A spoken category is the personal one: in another space, the one with the same name.
+        let categoryId = category.flatMap { c -> String? in
+            guard !space.isEmpty else { return c.id }
+            let items = (try? context.fetch(FetchDescriptor<CategoryItem>(predicate: #Predicate { $0.deleted == false && $0.space == space }))) ?? []
+            return (items.first { $0.id == c.id } ?? items.first { $0.displayName == c.name })?.id
+        }
         var dto = TransactionDTO(
             id: UUID().uuidString, kind: kind.rawValue, amount_minor: minor, currency: cur,
-            category_id: category?.id, merchant: String(concept.trimmingCharacters(in: .whitespacesAndNewlines).prefix(200)),
+            category_id: categoryId, merchant: merchant,
             source: "manual", occurred_at: ISODate.string(Date()), updated_at: SyncRules.now(),
-            space_id: Spaces.wire(Spaces.current)
+            space_id: Spaces.wire(space)
         )
-        let brain = Smart.brain(context, space: Spaces.current)
+        let brain = Smart.brain(context, space: space)
         // Without a spoken category, the decision model categorizes only when it is sure.
         var suggested: String?
         if dto.category_id == nil, kind == .expense, AppSettings.autoCategory {

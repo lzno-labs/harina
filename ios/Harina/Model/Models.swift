@@ -32,12 +32,16 @@ final class Movement {
     var potId: String?
     /// Which of the pot's accounts the money went into or came from (docs/design/pot-accounts.md).
     var potAccountId: String?
+    /// The local space of accountId when it is not this one ("" personal): a shared movement paid with
+    /// a personal card (docs/adr/0009-money-across-spaces.md). nil is the movement's own space.
+    var accountSpace: String?
     /// Likely category from Apple Intelligence or the hosted model when it was not sure enough to
     /// assign it: shown first with ✨ in «Por revisar». Only on this iPhone, never synced.
     var suggestedCategoryId: String?
 
     init(_ dto: TransactionDTO, dirty: Bool) {
         space = Spaces.local(dto.space_id); createdBy = dto.created_by; potId = dto.pot_id; potAccountId = dto.pot_account_id
+        accountSpace = Spaces.accountSpace(dto.account_space_id)
         id = dto.id; kind = dto.kind; amountMinor = dto.amount_minor; currency = dto.currency
         categoryId = dto.category_id; accountId = dto.account_id; merchant = dto.merchant; note = dto.note
         card = dto.card; source = dto.source; rawAmount = dto.raw_amount; needsReview = (dto.needs_review ?? 0) != 0
@@ -48,6 +52,7 @@ final class Movement {
 
     func update(from dto: TransactionDTO) {
         space = Spaces.local(dto.space_id); createdBy = dto.created_by ?? createdBy; potId = dto.pot_id; potAccountId = dto.pot_account_id
+        accountSpace = Spaces.accountSpace(dto.account_space_id)
         kind = dto.kind; amountMinor = dto.amount_minor; currency = dto.currency; categoryId = dto.category_id
         accountId = dto.account_id; merchant = dto.merchant; note = dto.note; card = dto.card; source = dto.source
         rawAmount = dto.raw_amount; needsReview = (dto.needs_review ?? 0) != 0
@@ -63,7 +68,8 @@ final class Movement {
                        occurred_at: ISODate.string(occurredAt),
                        updated_at: updatedAt, deleted: deleted ? 1 : 0, space_id: Spaces.wire(space), created_by: createdBy,
                        // "" (not nil, which the server reads as "unchanged") clears it.
-                       pot_id: potId, pot_account_id: potId == nil ? "" : (potAccountId ?? ""))
+                       pot_id: potId, pot_account_id: potId == nil ? "" : (potAccountId ?? ""),
+                       account_space_id: accountSpace.flatMap { $0 == space ? nil : ($0.isEmpty ? Spaces.personalId : $0) } ?? "")
     }
 
     /// Marks a local edit: new clock value, waiting to be pushed.
@@ -313,21 +319,26 @@ final class PlanLineItem {
     var updatedAt: Int64
     var deleted: Bool
     var dirty: Bool
+    /// A shared income line that is this member's aporte (docs/adr/0009-money-across-spaces.md).
+    var memberId: String?
 
     init(_ dto: PlanLineDTO, dirty: Bool) {
+        memberId = dto.member_id.flatMap { $0.isEmpty ? nil : $0 }
         space = Spaces.local(dto.space_id); uid = Spaces.uid(Spaces.local(dto.space_id), dto.id); id = dto.id
         month = dto.month; kind = dto.kind; name = dto.name; amountMinor = dto.amount_minor; currency = dto.currency
         priority = dto.priority; owner = dto.owner; categoryIdsJSON = dto.category_ids; done = dto.isDone; note = dto.note
         updatedAt = dto.updated_at; deleted = (dto.deleted ?? 0) != 0; self.dirty = dirty
     }
     func update(from dto: PlanLineDTO) {
+        memberId = dto.member_id.flatMap { $0.isEmpty ? nil : $0 }
         month = dto.month; kind = dto.kind; name = dto.name; amountMinor = dto.amount_minor; currency = dto.currency
         priority = dto.priority; owner = dto.owner; categoryIdsJSON = dto.category_ids; done = dto.isDone; note = dto.note
         updatedAt = dto.updated_at; deleted = (dto.deleted ?? 0) != 0; dirty = false
     }
     var dto: PlanLineDTO {
         var d = PlanLineDTO(id: id, month: month, kind: kind, name: name, amount_minor: amountMinor, currency: currency, priority: priority,
-                            owner: owner, done: done, note: note, updated_at: updatedAt, deleted: deleted ? 1 : 0, space_id: Spaces.wire(space))
+                            owner: owner, done: done, note: note, updated_at: updatedAt, deleted: deleted ? 1 : 0, space_id: Spaces.wire(space),
+                            member_id: memberId ?? "")
         d.category_ids = categoryIdsJSON
         return d
     }
@@ -501,13 +512,38 @@ enum Spaces {
     static func uid(_ space: String, _ id: String) -> String { "\(space):\(id)" }
 
     static var shared: [SpaceInfo] { list.filter { !$0.isPersonal } }
-    /// The space the person is looking at ("" personal); a space they left falls back to personal.
-    static var current: String { valid(AppSettings.defaults.string(forKey: "space") ?? "") }
+    /// Where Siri and other screens without a space write: the personal space. Each screen reads its
+    /// space from the environment (docs/design/one-view.md), so there is no global selector.
+    static var current: String { "" }
     static func valid(_ space: String) -> String { space.isEmpty || list.contains { $0.id == space } ? space : "" }
     static func info(_ local: String) -> SpaceInfo? { local.isEmpty ? list.first(where: \.isPersonal) : list.first { $0.id == local } }
     static func name(_ local: String) -> String {
         local.isEmpty ? L("spaces.personal") : (info(local)?.name ?? L("spaces.personal"))
     }
+    /// The local space of a server account_space_id: nil when empty, "" for the personal space.
+    static func accountSpace(_ wire: String?) -> String? {
+        guard let wire, !wire.isEmpty else { return nil }
+        return local(wire)
+    }
+    static var multi: Bool { list.count > 1 }
+    /// Locals of every space, personal ("") first.
+    static var all: [String] { list.isEmpty ? [""] : list.map { local($0.id) } }
+    static var me: SpaceInfo.Member? { list.flatMap(\.members).first(where: \.me) }
+    /// Who else sees a space: «Lo ve Ana», or «Solo tú» (docs/design/one-view.md).
+    static func whoSees(_ local: String) -> String {
+        let others = (info(local)?.members ?? []).filter { !$0.me }.map { $0.name ?? L("spaces.someone") }
+        return others.isEmpty ? L("spaces.onlyYou") : String(format: L("spaces.seenBy"), others.formatted(.list(type: .and)))
+    }
+    static func isShared(_ local: String) -> Bool { !local.isEmpty && info(local).map { !$0.isPersonal } == true }
+    /// «Tarjeta de Ana» for a shared movement paid with someone else's card.
+    static func cardOf(_ m: Movement) -> String? {
+        guard let other = m.accountSpace, let wire = other.isEmpty ? personalId : other,
+              let owner = info(m.space)?.members.first(where: { $0.personal == wire }) else { return nil }
+        return String(format: L("spaces.cardOf"), owner.name ?? L("spaces.someone"))
+    }
+    /// The server's members of a space.
+    static func members(_ local: String) -> [SpaceInfo.Member] { info(local)?.members ?? [] }
+
     /// "Ana" for a movement someone else added in a shared space.
     static func addedBy(_ m: Movement) -> String? {
         guard !m.space.isEmpty, let by = m.createdBy, let member = info(m.space)?.members.first(where: { $0.id == by }), !member.me else { return nil }

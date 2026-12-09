@@ -115,7 +115,7 @@ struct BudgetsCard: View {
     let movements: [Movement]
     @Query(filter: #Predicate<BudgetItem> { $0.deleted == false }) private var all: [BudgetItem]
     @Query(filter: #Predicate<PlanLineItem> { $0.deleted == false }) private var lines: [PlanLineItem]
-    @AppStorage("space") private var space = ""
+    @Environment(\.harinaSpace) private var space
     @State private var editing: BudgetItem?
     @State private var editingLine: PlanLineItem?
 
@@ -178,7 +178,7 @@ struct BudgetRow: View {
 struct PotsCard: View {
     let movements: [Movement]
     @Query(filter: #Predicate<PotItem> { $0.deleted == false }) private var all: [PotItem]
-    @AppStorage("space") private var space = ""
+    @Environment(\.harinaSpace) private var space
     @State private var editing: PotItem?
 
     var body: some View {
@@ -284,7 +284,7 @@ struct BudgetsView: View {
     @Query(filter: #Predicate<BudgetItem> { $0.deleted == false }) private var all: [BudgetItem]
     @Query(filter: #Predicate<PlanLineItem> { $0.deleted == false }) private var lines: [PlanLineItem]
     @Query(filter: #Predicate<Movement> { $0.deleted == false }) private var movements: [Movement]
-    @AppStorage("space") private var space = ""
+    @Environment(\.harinaSpace) private var space
     @State private var adding = false
     @State private var editing: BudgetItem?
     @State private var editingLine: PlanLineItem?
@@ -337,7 +337,7 @@ struct BudgetForm: View {
     @Environment(\.dismiss) private var dismiss
     @Query(filter: #Predicate<CategoryItem> { $0.deleted == false }) private var allCategories: [CategoryItem]
     @Query(filter: #Predicate<Movement> { $0.deleted == false && $0.kind == "expense" }) private var expenses: [Movement]
-    @AppStorage("space") private var space = ""
+    @Environment(\.harinaSpace) private var space
     @State private var name: String
     @State private var amount: String
     @State private var currency: String
@@ -448,7 +448,7 @@ struct PotsView: View {
     @Environment(\.modelContext) private var context
     @Query(filter: #Predicate<PotItem> { $0.deleted == false }) private var all: [PotItem]
     @Query(filter: #Predicate<Movement> { $0.deleted == false }) private var movements: [Movement]
-    @AppStorage("space") private var space = ""
+    @Environment(\.harinaSpace) private var space
     @State private var adding = false
     @State private var editing: PotItem?
     @Query(filter: #Predicate<AccountItem> { $0.deleted == false }) private var accounts: [AccountItem]
@@ -533,7 +533,7 @@ struct PotForm: View {
     @Environment(\.dismiss) private var dismiss
     @Query(filter: #Predicate<Movement> { $0.deleted == false && $0.potId != nil }) private var potMovements: [Movement]
     @Query(filter: #Predicate<AccountItem> { $0.deleted == false }, sort: \AccountItem.name) private var accounts: [AccountItem]
-    @AppStorage("space") private var space = ""
+    @Environment(\.harinaSpace) private var space
     @State private var name: String
     @State private var currency: String
     /// The pot's accounts, in the order they were checked; the first is the main one.
@@ -648,7 +648,7 @@ struct PotForm: View {
 struct RemindersView: View {
     @Environment(\.modelContext) private var context
     @Query(filter: #Predicate<ReminderItem> { $0.deleted == false }) private var all: [ReminderItem]
-    @AppStorage("space") private var space = ""
+    @Environment(\.harinaSpace) private var space
     @State private var adding = false
     @State private var editing: ReminderItem?
     @State private var paying: ReminderItem?
@@ -685,7 +685,7 @@ struct ReminderForm: View {
     @Environment(\.modelContext) private var context
     @Environment(\.dismiss) private var dismiss
     @Query(filter: #Predicate<CategoryItem> { $0.deleted == false }) private var allCategories: [CategoryItem]
-    @AppStorage("space") private var space = ""
+    @Environment(\.harinaSpace) private var space
     @State private var name: String
     @State private var day: Int
     @State private var amount: String
@@ -820,7 +820,7 @@ struct NudgeCard: View {
     @Query(filter: #Predicate<BudgetItem> { $0.deleted == false }) private var budgets: [BudgetItem]
     @Query(filter: #Predicate<PotItem> { $0.deleted == false }) private var pots: [PotItem]
     @Query(filter: #Predicate<CategoryItem> { $0.deleted == false }) private var categories: [CategoryItem]
-    @AppStorage("space") private var space = ""
+    @Environment(\.harinaSpace) private var space
     @AppStorage("nudgesSeen") private var seen = ""
     @State private var creatingPot = false
 

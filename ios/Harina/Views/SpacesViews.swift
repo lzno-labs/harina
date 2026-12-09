@@ -2,43 +2,86 @@
 import HarinaKit
 import SwiftUI
 
-/// Switches the space the app shows (docs/design/people-and-spaces.md). Hidden with a single space.
-struct SpacePicker: View {
-    @EnvironmentObject private var sync: SyncService
-    @AppStorage("space") private var space = ""
+// docs/design/one-view.md: there is no selected space. Every screen shows every space; a view draws
+// the space in its environment, and a merged screen draws one section per space.
 
+private struct HarinaSpaceKey: EnvironmentKey { static let defaultValue = "" }
+
+extension EnvironmentValues {
+    /// The local space a view draws ("" personal).
+    var harinaSpace: String {
+        get { self[HarinaSpaceKey.self] }
+        set { self[HarinaSpaceKey.self] = newValue }
+    }
+}
+
+/// «Casa» on a shared row of a merged list. Nothing for the personal space or with one space.
+struct SpaceTag: View {
+    let space: String
     var body: some View {
-        if sync.spaces.count > 1 {
-            Menu {
-                ForEach(sync.spaces) { sp in
-                    let local = Spaces.local(sp.id)
-                    Button {
-                        space = local
-                    } label: {
-                        if Spaces.valid(space) == local {
-                            Label(Spaces.name(local), systemImage: "checkmark")
-                        } else {
-                            Text(verbatim: Spaces.name(local))
-                        }
-                    }
-                }
-            } label: {
-                HStack(spacing: 4) {
-                    Image(systemName: Spaces.valid(space).isEmpty ? "person.fill" : "person.2.fill")
-                    Text(verbatim: Spaces.name(Spaces.valid(space)))
-                    Image(systemName: "chevron.down").font(.caption2.weight(.bold))
-                }
-                .font(.subheadline.weight(.semibold))
+        if Spaces.multi && Spaces.isShared(space) {
+            HStack(spacing: 3) {
+                Image(systemName: "person.2.fill").font(.system(size: 9, weight: .bold))
+                Text(verbatim: Spaces.name(space))
             }
-            .accessibilityLabel(Text("spaces.current"))
+            .font(.caption2.weight(.bold))
+            .padding(.horizontal, 6)
+            .padding(.vertical, 2)
+            .background(Color.secondary.opacity(0.14), in: Capsule())
+            .foregroundStyle(.primary)
         }
+    }
+}
+
+/// A section title of a merged screen: the space's name and who sees it.
+struct SpaceHeader: View {
+    let space: String
+    var title: LocalizedStringKey?
+    var body: some View {
+        HStack(alignment: .firstTextBaseline) {
+            if let title { Text(title).font(.title2.weight(.bold)) } else { Text(verbatim: Spaces.name(space)).font(.title2.weight(.bold)) }
+            Spacer()
+            Label(Spaces.whoSees(space), systemImage: space.isEmpty ? "lock.fill" : "person.2.fill")
+                .font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+        }
+        .padding(.top, 10)
+    }
+}
+
+/// The derived «Aporte a Casa» lines of the personal plan (docs/adr/0009-money-across-spaces.md).
+enum Aporte {
+    static func lines(_ month: String, lines: [PlanLineItem], movements: [Movement]) -> [CrossSpace.DerivedLine] {
+        guard let me = Spaces.me?.id else { return [] }
+        let shared = Spaces.shared.map { sp in
+            CrossSpace.Shared(id: sp.id, name: sp.name ?? "", members: sp.members,
+                              lines: lines.inSpace(sp.id).map(\.dto), txs: movements.inSpace(sp.id).map(\.dto))
+        }
+        return CrossSpace.aporteLines(shared, me: me, month: month, name: { String(localized: "plan.shareName \($0)") })
+    }
+
+    /// What each member paid in a shared space this month, by aporte line id.
+    static func contributions(_ space: String, month: String, lines: [PlanLineItem], movements: [Movement]) -> [String: CrossSpace.Contribution] {
+        guard Spaces.isShared(space) else { return [:] }
+        let list = CrossSpace.contributions(lines.inSpace(space).map(\.dto), movements.inSpace(space).map(\.dto),
+                                            members: Spaces.members(space), month: month)
+        return Dictionary(list.map { ($0.lineId, $0) }, uniquingKeysWith: { a, _ in a })
+    }
+}
+
+/// The first time something goes into a shared space, Harina says who will see it (docs/design/one-view.md).
+enum SharedOnce {
+    static func needed(_ space: String) -> Bool {
+        Spaces.isShared(space) && !AppSettings.defaults.bool(forKey: "sharedSeen.\(space)")
+    }
+    static func seen(_ space: String) { AppSettings.defaults.set(true, forKey: "sharedSeen.\(space)") }
+    static func message(_ space: String) -> String {
+        String(format: L("spaces.firstShared"), Spaces.name(space), Spaces.whoSees(space))
     }
 }
 
 /// Personal and shared spaces: members, invitations, joining and leaving.
 struct SpacesView: View {
     @EnvironmentObject private var sync: SyncService
-    @AppStorage("space") private var space = ""
     @State private var myName = ""
     @State private var newSpace = ""
     @State private var joinCode = ""
@@ -92,7 +135,7 @@ struct SpacesView: View {
                 Button("spaces.create") {
                     let name = newSpace.trimmingCharacters(in: .whitespaces)
                     run {
-                        space = try await sync.createSpace(name: name)
+                        _ = try await sync.createSpace(name: name)
                         newSpace = ""
                     }
                 }
@@ -102,7 +145,7 @@ struct SpacesView: View {
                 TextField("spaces.joinCode", text: $joinCode).textInputAutocapitalization(.characters).autocorrectionDisabled()
                 Button("spaces.join") {
                     run {
-                        space = try await sync.join(code: joinCode)
+                        _ = try await sync.join(code: joinCode)
                         joinCode = ""
                     }
                 }

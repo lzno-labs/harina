@@ -72,7 +72,7 @@ enum PlanText {
 /// «Deudas»: each loan with its balance and payoff month.
 struct DebtsCard: View {
     @Query(filter: #Predicate<AccountItem> { $0.deleted == false }, sort: \AccountItem.name) private var accounts: [AccountItem]
-    @AppStorage("space") private var space = ""
+    @Environment(\.harinaSpace) private var space
     @State private var editing: AccountItem?
 
     var body: some View {
@@ -107,7 +107,7 @@ struct DebtsCard: View {
 /// Loans with their balance and when they end (the Plan tab's «Deudas»).
 struct DebtsView: View {
     @Query(filter: #Predicate<AccountItem> { $0.deleted == false }, sort: \AccountItem.name) private var accounts: [AccountItem]
-    @AppStorage("space") private var space = ""
+    @Environment(\.harinaSpace) private var space
     @State private var editing: AccountItem?
     @State private var adding = false
 
@@ -190,26 +190,33 @@ struct YearlyRow: View {
 
 // MARK: - Plan of the month
 
+/// A new plan line: its kind, its space and, for an aporte, its member.
+struct NewPlanLine: Identifiable {
+    let id = UUID()
+    var kind: String
+    var space: String
+    var name = ""
+    var member: String?
+}
+
+/// docs/design/one-view.md: «Mi plan» and each shared space, one under the other, never added up.
+/// The personal plan carries «Aporte a Casa», derived from the shared space's aporte lines
+/// (docs/adr/0009-money-across-spaces.md).
 struct PlanView: View {
     @State var month: String
     @Environment(\.modelContext) private var context
     @Query(filter: #Predicate<PlanLineItem> { $0.deleted == false }) private var allLines: [PlanLineItem]
     @Query(filter: #Predicate<YearlyItem> { $0.deleted == false }) private var allYearly: [YearlyItem]
     @Query(filter: #Predicate<Movement> { $0.deleted == false }) private var allMovements: [Movement]
-    @AppStorage("space") private var space = ""
+    @Environment(\.harinaSpace) private var space
     @State private var editing: PlanLineItem?
-    @State private var adding: String?
-    @State private var share: SpaceInfo?
+    @State private var adding: NewPlanLine?
 
     private var current: String { Spaces.valid(space) }
+    /// Inside a shared space, only that space; otherwise personal first and then each shared space.
+    private var spaces: [String] { current.isEmpty && Spaces.multi ? [""] + Spaces.all.filter { !$0.isEmpty } : [current] }
 
     var body: some View {
-        let lines = allLines.inSpace(current)
-        let mine = lines.filter { $0.month == month }
-        let yearly = allYearly.inSpace(current)
-        let st = PlanTools.plan(mine.map(\.dto), yearly: yearly.map(\.dto), allMovements.inSpace(current).map(\.dto), month: month)
-        let prev = PlanTools.shiftMonth(month, -1)
-        let canCopy = mine.isEmpty && lines.contains { $0.month == prev }
         List {
             // The Plan tab's other pages (docs/design/ux-journeys.md, phase 2).
             Section {
@@ -237,68 +244,90 @@ struct PlanView: View {
                         .accessibilityLabel(Text("month.next"))
                 }
                 .buttonStyle(.borderless)
-                ForEach(st.byCurrency, id: \.currency) { c in
-                    // docs/design/ux-journeys.md: the estimated close is the number; planned and «so far» explain it.
-                    VStack(alignment: .leading, spacing: 4) {
-                        if month < MoneyTools.month(Date()) {
-                            Text("plan.closedIn \(c.currency)").font(.caption).foregroundStyle(.secondary)
-                        } else {
-                            Text("plan.closeIn \(c.currency)").font(.caption).foregroundStyle(.secondary)
-                        }
-                        Text(verbatim: Formatting.money(c.estimatedClose, c.currency)).font(.title2.weight(.bold)).monospacedDigit()
-                            .foregroundStyle(c.level == .over ? Theme.spend : c.level == .watch ? Theme.warn : Color.primary)
-                        Text("plan.plannedDetail \(Formatting.money(c.plannedClose, c.currency)) \(Formatting.money(c.plannedIncome, c.currency)) \(Formatting.money(c.plannedExpense, c.currency)) \(Formatting.money(c.setAside, c.currency))")
-                            .font(.caption).foregroundStyle(.secondary)
-                        Text("plan.soFarDetail \(Formatting.money(c.actualIncome, c.currency)) \(Formatting.money(c.actualSpent, c.currency)) \(Formatting.money(c.unplanned, c.currency))")
-                            .font(.caption).foregroundStyle(.secondary)
-                    }
-                }
             }
-            if canCopy {
-                Section {
-                    Button { copy(lines, from: prev) } label: { Label("plan.copy \(PlanText.monthName(prev))", systemImage: "doc.on.doc") }
-                } footer: {
-                    Text("plan.emptyCopy \(PlanText.monthName(prev))")
-                }
-            } else if mine.isEmpty {
-                Section { Text("plan.empty").foregroundStyle(.secondary) }
-            }
-            section(L("plan.income"), mine.filter { $0.kind == "income" }, st)
-            ForEach(PlanText.priorities, id: \.self) { p in
-                section(PlanText.priority(p), mine.filter { $0.kind == "expense" && ($0.priority ?? 4) == p }, st)
-            }
-            if !yearly.isEmpty {
-                Section("yearly.title") {
-                    HStack {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("plan.setAside").font(.body.weight(.semibold))
-                            Text("plan.setAsideHint").font(.caption).foregroundStyle(.secondary)
-                        }
-                        Spacer()
-                        Text(verbatim: PlanText.amounts(PlanTools.yearlySetAside(yearly.map(\.dto)))).monospacedDigit()
-                    }
-                }
-            }
-            Section {
-                Button { adding = "expense" } label: { Label("plan.addExpense", systemImage: "plus") }
-                Button { adding = "income" } label: { Label("plan.addIncome", systemImage: "plus") }
-                // Phase 3: each person's plan includes their share of a shared space.
-                if current.isEmpty {
-                    ForEach(Spaces.shared, id: \.id) { sp in
-                        Button { share = sp } label: { Label("plan.addShare \(sp.name ?? "")", systemImage: "person.2.fill") }
-                    }
-                }
-            } footer: {
-                Text("plan.hint")
-            }
+            ForEach(spaces, id: \.self) { sp in spaceSections(sp) }
         }
         .navigationTitle("plan.title")
-        .sheet(item: $editing) { l in NavigationStack { PlanLineForm(line: l, month: l.month, kind: l.kind) } }
-        .sheet(isPresented: Binding(get: { adding != nil }, set: { if !$0 { adding = nil } })) {
-            NavigationStack { PlanLineForm(line: nil, month: month, kind: adding ?? "expense") }
+        .sheet(item: $editing) { l in
+            NavigationStack { PlanLineForm(line: l, month: l.month, kind: l.kind) }.environment(\.harinaSpace, l.space)
         }
-        .sheet(item: $share) { sp in
-            NavigationStack { PlanLineForm(line: nil, month: month, kind: "expense", name: String(localized: "plan.shareName \(sp.name ?? "")")) }
+        .sheet(item: $adding) { n in
+            NavigationStack { PlanLineForm(line: nil, month: month, kind: n.kind, name: n.name, member: n.member) }
+                .environment(\.harinaSpace, n.space)
+        }
+    }
+
+    @ViewBuilder
+    private func spaceSections(_ sp: String) -> some View {
+        let lines = allLines.inSpace(sp)
+        let mine = lines.filter { $0.month == month }
+        let yearly = allYearly.inSpace(sp)
+        let derived = sp.isEmpty ? Aporte.lines(month, lines: allLines, movements: allMovements) : []
+        let st = PlanTools.plan(mine.map(\.dto), yearly: yearly.map(\.dto), allMovements.inSpace(sp).map(\.dto), month: month, extra: derived)
+        let paid = Aporte.contributions(sp, month: month, lines: allLines, movements: allMovements)
+        let prev = PlanTools.shiftMonth(month, -1)
+        let canCopy = mine.isEmpty && lines.contains { $0.month == prev }
+        Section {
+            ForEach(st.byCurrency, id: \.currency) { c in
+                // docs/design/ux-journeys.md: the estimated close is the number; planned and «so far» explain it.
+                VStack(alignment: .leading, spacing: 4) {
+                    if month < MoneyTools.month(Date()) {
+                        Text("plan.closedIn \(c.currency)").font(.caption).foregroundStyle(.secondary)
+                    } else {
+                        Text("plan.closeIn \(c.currency)").font(.caption).foregroundStyle(.secondary)
+                    }
+                    Text(verbatim: Formatting.money(c.estimatedClose, c.currency)).font(.title2.weight(.bold)).monospacedDigit()
+                        .foregroundStyle(c.level == .over ? Theme.spend : c.level == .watch ? Theme.warn : Color.primary)
+                    Text("plan.plannedDetail \(Formatting.money(c.plannedClose, c.currency)) \(Formatting.money(c.plannedIncome, c.currency)) \(Formatting.money(c.plannedExpense, c.currency)) \(Formatting.money(c.setAside, c.currency))")
+                        .font(.caption).foregroundStyle(.secondary)
+                    Text("plan.soFarDetail \(Formatting.money(c.actualIncome, c.currency)) \(Formatting.money(c.actualSpent, c.currency)) \(Formatting.money(c.unplanned, c.currency))")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+            }
+        } header: {
+            if spaces.count > 1 { SpaceHeader(space: sp, title: sp.isEmpty ? "plan.mine" : nil).textCase(nil).foregroundStyle(.primary) }
+        }
+        if canCopy {
+            Section {
+                Button { copy(lines, from: prev, space: sp) } label: { Label("plan.copy \(PlanText.monthName(prev))", systemImage: "doc.on.doc") }
+            } footer: {
+                Text("plan.emptyCopy \(PlanText.monthName(prev))")
+            }
+        } else if mine.isEmpty && derived.isEmpty {
+            Section { Text("plan.empty").foregroundStyle(.secondary) }
+        }
+        section(L("plan.income"), mine.filter { $0.kind == "income" }, st, paid: paid, space: sp)
+        ForEach(PlanText.priorities, id: \.self) { p in
+            section(PlanText.priority(p), mine.filter { $0.kind == "expense" && ($0.priority ?? 4) == p }, st,
+                    derived: p == 1 ? derived : [], space: sp)
+        }
+        if !yearly.isEmpty {
+            Section("yearly.title") {
+                HStack {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("plan.setAside").font(.body.weight(.semibold))
+                        Text("plan.setAsideHint").font(.caption).foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    Text(verbatim: PlanText.amounts(PlanTools.yearlySetAside(yearly.map(\.dto)))).monospacedDigit()
+                }
+            }
+        }
+        Section {
+            Button { adding = NewPlanLine(kind: "expense", space: sp) } label: { Label("plan.addExpense", systemImage: "plus") }
+            Button { adding = NewPlanLine(kind: "income", space: sp) } label: { Label("plan.addIncome", systemImage: "plus") }
+            // Each person's plan includes their aporte to a shared space: it is an income line of that
+            // space, marked as theirs, so both plans stay connected.
+            if sp.isEmpty, let me = Spaces.me {
+                ForEach(Spaces.shared.filter { s in !derived.contains { $0.space == s.id } }, id: \.id) { s in
+                    Button {
+                        adding = NewPlanLine(kind: "income", space: Spaces.local(s.id),
+                                             name: String(localized: "plan.aporteName \(me.name ?? L("spaces.you"))"), member: me.id)
+                    } label: { Label("plan.addShare \(s.name ?? "")", systemImage: "person.2.fill") }
+                }
+            }
+        } footer: {
+            if sp == spaces.last { Text("plan.hint") }
         }
     }
 
@@ -314,11 +343,30 @@ struct PlanView: View {
     }
 
     @ViewBuilder
-    private func section(_ title: String, _ list: [PlanLineItem], _ st: PlanTools.PlanState) -> some View {
-        if !list.isEmpty {
+    private func section(_ title: String, _ list: [PlanLineItem], _ st: PlanTools.PlanState,
+                         derived: [CrossSpace.DerivedLine] = [], paid: [String: CrossSpace.Contribution] = [:], space sp: String) -> some View {
+        if !list.isEmpty || !derived.isEmpty {
             Section(header: Text(verbatim: title)) {
+                // «Aporte a Casa»: what you plan to put and what you paid; it opens the shared line.
+                ForEach(derived) { d in
+                    HStack(spacing: 12) {
+                        Image(systemName: "person.2.fill").font(.body).foregroundStyle(.secondary).frame(width: 24)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(verbatim: d.name).font(.body.weight(.semibold)).lineLimit(1)
+                            Text("plan.paidSoFar \(Formatting.money(d.actual, d.currency))").font(.caption).foregroundStyle(.secondary)
+                        }
+                        Spacer(minLength: 8)
+                        Text(verbatim: Formatting.money(d.amount, d.currency)).monospacedDigit()
+                            .foregroundStyle(d.actual > d.amount ? Theme.spend : .primary)
+                    }
+                    .tapToEdit {
+                        let local = Spaces.local(d.space)
+                        editing = allLines.first { $0.space == local && d.sourceIds.first == $0.id }
+                    }
+                }
                 ForEach(list, id: \.uid) { l in
                     let actual = st.actual[l.id] ?? nil
+                    let member = l.memberId.flatMap { id in Spaces.members(sp).first { $0.id == id } }
                     HStack(spacing: 12) {
                         Button {
                             l.done.toggle()
@@ -332,7 +380,12 @@ struct PlanView: View {
                         .accessibilityLabel(Text("plan.done"))
                         VStack(alignment: .leading, spacing: 2) {
                             Text(verbatim: l.name).font(.body.weight(.semibold)).strikethrough(l.done).lineLimit(1)
-                            let sub = [l.owner, actual.map { String(localized: "plan.actual \(Formatting.money($0, l.currency))") }].compactMap { $0 }
+                            let sub = [l.owner,
+                                       member.map { m in
+                                           String(localized: "plan.memberPaid \(m.name ?? L("spaces.someone")) \(Formatting.money(paid[l.id]?.paid ?? 0, l.currency))")
+                                       },
+                                       member == nil ? actual.map { String(localized: "plan.actual \(Formatting.money($0, l.currency))") } : nil]
+                                .compactMap { $0 }
                             if !sub.isEmpty { Text(verbatim: sub.joined(separator: " · ")).font(.caption).foregroundStyle(.secondary) }
                         }
                         Spacer(minLength: 8)
@@ -349,9 +402,9 @@ struct PlanView: View {
         }
     }
 
-    private func copy(_ lines: [PlanLineItem], from prev: String) {
+    private func copy(_ lines: [PlanLineItem], from prev: String, space sp: String) {
         // A line that went over starts at what was really spent (docs/design/ux-journeys.md, phase 3).
-        let before = PlanTools.plan(lines.filter { $0.month == prev }.map(\.dto), yearly: [], allMovements.inSpace(current).map(\.dto), month: prev)
+        let before = PlanTools.plan(lines.filter { $0.month == prev }.map(\.dto), yearly: [], allMovements.inSpace(sp).map(\.dto), month: prev)
         for dto in PlanTools.copy(lines.map(\.dto), to: month, now: SyncRules.now(), actual: before.actual, newId: { UUID().uuidString }) {
             context.insert(PlanLineItem(dto, dirty: true))
         }
@@ -387,7 +440,7 @@ struct PlanLineForm: View {
     let month: String
     @Environment(\.modelContext) private var context
     @Environment(\.dismiss) private var dismiss
-    @AppStorage("space") private var space = ""
+    @Environment(\.harinaSpace) private var space
     @State private var kind: String
     @State private var name: String
     @State private var amount: String
@@ -395,8 +448,9 @@ struct PlanLineForm: View {
     @State private var priority: Int
     @State private var owner: String
     @State private var picked: Set<String>
+    @State private var member: String
 
-    init(line: PlanLineItem?, month: String, kind: String, name: String = "", priority: Int = 1) {
+    init(line: PlanLineItem?, month: String, kind: String, name: String = "", priority: Int = 1, member: String? = nil) {
         self.line = line
         self.month = month
         _kind = State(initialValue: line?.kind ?? kind)
@@ -406,6 +460,7 @@ struct PlanLineForm: View {
         _priority = State(initialValue: line?.priority ?? priority)
         _owner = State(initialValue: line?.owner ?? "")
         _picked = State(initialValue: Set(line?.categoryIds ?? []))
+        _member = State(initialValue: line?.memberId ?? member ?? "")
     }
 
     private var spaceId: String { line?.space ?? Spaces.valid(space) }
@@ -437,6 +492,17 @@ struct PlanLineForm: View {
                 TextField("accounts.owner", text: $owner)
             } footer: {
                 if let missing { Text(missing).foregroundStyle(Theme.warn) }
+            }
+            // A shared income line can be a member's aporte: their plan shows it as «Aporte a Casa».
+            if kind == "income" && Spaces.isShared(spaceId) {
+                Section {
+                    Picker("plan.member", selection: $member) {
+                        Text("plan.noMember").tag("")
+                        ForEach(Spaces.members(spaceId)) { m in Text(verbatim: m.name ?? L("spaces.someone")).tag(m.id) }
+                    }
+                } footer: {
+                    Text("plan.memberHint")
+                }
             }
             Section {
                 CategoryPicks(space: spaceId, picked: $picked)
@@ -470,14 +536,15 @@ struct PlanLineForm: View {
         let ids = Array(picked).sorted().prefix(20)
         let n = String(cleaned(name).prefix(100))
         let p = kind == "expense" ? priority : nil
+        let who: String? = kind == "income" && Spaces.isShared(spaceId) && !member.isEmpty ? member : nil
         if let l = line {
             l.kind = kind; l.name = n; l.amountMinor = minor; l.currency = currency; l.priority = p
-            l.owner = trimmedOrNil(owner, 60); l.categoryIds = Array(ids)
+            l.owner = trimmedOrNil(owner, 60); l.categoryIds = Array(ids); l.memberId = who
             l.touch()
         } else {
             context.insert(PlanLineItem(PlanLineDTO(id: UUID().uuidString, month: month, kind: kind, name: n, amount_minor: minor,
                                                     currency: currency, priority: p, owner: trimmedOrNil(owner, 60), category_ids: Array(ids),
-                                                    updated_at: SyncRules.now(), space_id: Spaces.wire(spaceId)), dirty: true))
+                                                    updated_at: SyncRules.now(), space_id: Spaces.wire(spaceId), member_id: who), dirty: true))
         }
         saveAndSync(context)
         dismiss()
@@ -489,7 +556,7 @@ struct PlanLineForm: View {
 struct YearlyView: View {
     @Environment(\.modelContext) private var context
     @Query(filter: #Predicate<YearlyItem> { $0.deleted == false }) private var all: [YearlyItem]
-    @AppStorage("space") private var space = ""
+    @Environment(\.harinaSpace) private var space
     @State private var adding = false
     @State private var editing: YearlyItem?
 
@@ -531,7 +598,7 @@ struct YearlyForm: View {
     let item: YearlyItem?
     @Environment(\.modelContext) private var context
     @Environment(\.dismiss) private var dismiss
-    @AppStorage("space") private var space = ""
+    @Environment(\.harinaSpace) private var space
     @State private var name: String
     @State private var amount: String
     @State private var currency: String

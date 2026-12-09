@@ -28,12 +28,16 @@ public struct TransactionDTO: Codable, Equatable, Sendable {
     public var space_id: String?
     /// Who added it (set by the server).
     public var created_by: String?
+    /// The space of account_id when it is not this one: a shared movement paid with a personal card
+    /// (docs/adr/0009-money-across-spaces.md). "" clears it; nil leaves it as stored.
+    public var account_space_id: String?
 
     public init(id: String, kind: String, amount_minor: Int64, currency: String, category_id: String? = nil,
                 account_id: String? = nil, merchant: String? = nil, note: String? = nil, card: String? = nil,
                 source: String, raw_amount: String? = nil, needs_review: Int? = 0, category_auto: Int? = 0,
                 occurred_at: String, updated_at: Int64, deleted: Int? = 0, space_id: String? = nil, created_by: String? = nil,
-                pot_id: String? = nil, pot_account_id: String? = nil) {
+                pot_id: String? = nil, pot_account_id: String? = nil, account_space_id: String? = nil) {
+        self.account_space_id = account_space_id
         self.id = id; self.kind = kind; self.amount_minor = amount_minor; self.currency = currency
         self.category_id = category_id; self.account_id = account_id; self.merchant = merchant; self.note = note
         self.card = card; self.source = source; self.raw_amount = raw_amount; self.needs_review = needs_review
@@ -226,9 +230,12 @@ public struct PlanLineDTO: Codable, Equatable, Sendable {
     public var updated_at: Int64
     public var deleted: Int?
     public var space_id: String?
+    /// A shared income line that is this member's aporte (docs/adr/0009-money-across-spaces.md). "" clears it.
+    public var member_id: String?
     public init(id: String, month: String, kind: String, name: String, amount_minor: Int64, currency: String, priority: Int? = nil,
                 owner: String? = nil, category_ids: [String] = [], done: Bool = false, note: String? = nil,
-                updated_at: Int64, deleted: Int? = 0, space_id: String? = nil) {
+                updated_at: Int64, deleted: Int? = 0, space_id: String? = nil, member_id: String? = nil) {
+        self.member_id = member_id
         self.id = id; self.month = month; self.kind = kind; self.name = name; self.amount_minor = amount_minor; self.currency = currency
         self.priority = priority; self.owner = owner; self.category_ids = IdList.json(category_ids); self.done = done ? 1 : 0
         self.note = note; self.updated_at = updated_at; self.deleted = deleted; self.space_id = space_id
@@ -377,6 +384,11 @@ public struct SpaceInfo: Codable, Equatable, Sendable, Identifiable {
         public var name: String?
         public var role: String
         public var me: Bool
+        /// The member's personal space, an opaque id: «Tarjeta de Ana» (docs/adr/0009-money-across-spaces.md).
+        public var personal: String?
+        public init(id: String, name: String?, role: String, me: Bool, personal: String? = nil) {
+            self.id = id; self.name = name; self.role = role; self.me = me; self.personal = personal
+        }
     }
     public var id: String
     public var kind: String

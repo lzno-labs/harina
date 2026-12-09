@@ -11,7 +11,7 @@ struct SettingsView: View {
     @Query(filter: #Predicate<CategoryItem> { $0.deleted == false }) private var allCategories: [CategoryItem]
     @Query(filter: #Predicate<AccountItem> { $0.deleted == false }) private var allAccounts: [AccountItem]
     @Query(filter: #Predicate<Movement> { $0.deleted == false }, sort: \Movement.occurredAt) private var movements: [Movement]
-    @AppStorage("space") private var space = ""
+    @Environment(\.harinaSpace) private var space
     @AppStorage("appLock") private var appLock = true
     @AppStorage("autoCategory") private var autoCategory = true
 
@@ -48,9 +48,18 @@ struct SettingsView: View {
                 }
                 row("categories.title", "square.grid.2x2.fill", Theme.brandColors,
                     value: String(localized: "categories.count \(categories.count)")) {
-                    ScrollView { CategoriesGrid().padding(16) }
-                        .background(Theme.background)
-                        .navigationTitle("categories.title")
+                    // One section per space: each space has its own categories (docs/design/one-view.md).
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: 12) {
+                            ForEach(current.isEmpty ? Spaces.all : [current], id: \.self) { sp in
+                                if Spaces.multi { SpaceHeader(space: sp) }
+                                CategoriesGrid().environment(\.harinaSpace, sp)
+                            }
+                        }
+                        .padding(16)
+                    }
+                    .background(Theme.background)
+                    .navigationTitle("categories.title")
                 }
                 row("accounts.title", "creditcard.fill", [Color(hex: 0x4C8DFF), Color(hex: 0x6A5CFF)],
                     value: "\(allAccounts.count)") { CardsView() }
@@ -258,12 +267,33 @@ struct PasskeyNudge: View {
 struct CardsView: View {
     @Environment(\.modelContext) private var context
     @EnvironmentObject private var sync: SyncService
-    @Query(filter: #Predicate<AccountItem> { $0.deleted == false }, sort: \AccountItem.name) private var accounts: [AccountItem]
-    @State private var adding = false
+    @Query(filter: #Predicate<AccountItem> { $0.deleted == false }, sort: \AccountItem.name) private var allAccounts: [AccountItem]
+    @Environment(\.harinaSpace) private var space
+    @State private var adding: String?
     @State private var editing: AccountItem?
 
     var body: some View {
+        // One section per space; a card is usable in a shared space without moving it (docs/adr/0009-money-across-spaces.md).
+        let here = Spaces.valid(space)
         List {
+            ForEach(here.isEmpty ? Spaces.all : [here], id: \.self) { sp in
+                section(sp, allAccounts.inSpace(sp))
+            }
+        }
+        .navigationTitle("accounts.title")
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                Button { adding = here } label: { Label("accounts.add", systemImage: "plus") }
+            }
+        }
+        .sheet(isPresented: Binding(get: { adding != nil }, set: { if !$0 { adding = nil } })) {
+            NavigationStack { AccountForm() }.environmentObject(sync).environment(\.harinaSpace, adding ?? "")
+        }
+        .sheet(item: $editing) { a in NavigationStack { AccountForm(account: a) }.environmentObject(sync).environment(\.harinaSpace, a.space) }
+    }
+
+    @ViewBuilder private func section(_ sp: String, _ accounts: [AccountItem]) -> some View {
+        if !(Spaces.multi && accounts.isEmpty && !sp.isEmpty) {
             Section {
                 ForEach(accounts) { a in
                     HStack(spacing: 12) {
@@ -291,18 +321,12 @@ struct CardsView: View {
                     try? context.save()
                     Task { await sync.sync() }
                 }
+            } header: {
+                if Spaces.multi { SpaceHeader(space: sp).textCase(nil).foregroundStyle(.primary) }
             } footer: {
                 Text(accounts.isEmpty ? "accounts.empty" : "accounts.cardHint")
             }
         }
-        .navigationTitle("accounts.title")
-        .toolbar {
-            ToolbarItem(placement: .topBarTrailing) {
-                Button { adding = true } label: { Label("accounts.add", systemImage: "plus") }
-            }
-        }
-        .sheet(isPresented: $adding) { NavigationStack { AccountForm() }.environmentObject(sync) }
-        .sheet(item: $editing) { a in NavigationStack { AccountForm(account: a) }.environmentObject(sync) }
     }
 }
 
@@ -314,6 +338,7 @@ struct AccountForm: View {
     @Environment(\.modelContext) private var context
     @Environment(\.dismiss) private var dismiss
     @EnvironmentObject private var sync: SyncService
+    @Environment(\.harinaSpace) private var space
     @State private var name: String
     @State private var card: String
     @State private var kind: String
@@ -488,7 +513,7 @@ struct AccountForm: View {
             a.card = cardValue
         } else {
             a = AccountItem(AccountDTO(id: UUID().uuidString, name: n, card: cardValue, updated_at: SyncRules.now(),
-                                       space_id: Spaces.wire(Spaces.current)), dirty: true)
+                                       space_id: Spaces.wire(Spaces.valid(space))), dirty: true)
             context.insert(a)
         }
         let o = owner.trimmingCharacters(in: .whitespacesAndNewlines)

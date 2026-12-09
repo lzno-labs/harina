@@ -6,8 +6,8 @@ import SwiftUI
 
 struct RootView: View {
     @Query(filter: #Predicate<Movement> { $0.deleted == false }) private var allMovements: [Movement]
-    @AppStorage("space") private var spaceM = ""
-    private var movements: [Movement] { allMovements.inSpace(Spaces.valid(spaceM)) }
+    /// Every space: the badge and the first capture count them all (docs/design/one-view.md).
+    private var movements: [Movement] { allMovements }
     @State private var tab = 0
     /// The tab to go back to after saving from «Anotar».
     @State private var lastTab = 0
@@ -138,10 +138,10 @@ struct MonthView: View {
     @Binding var tab: Int
     @Query(filter: #Predicate<Movement> { $0.deleted == false }, sort: \Movement.occurredAt, order: .reverse)
     private var allMovements: [Movement]
-    @AppStorage("space") private var spaceM = ""
+    @Environment(\.harinaSpace) private var spaceM
     private var movements: [Movement] { allMovements.inSpace(Spaces.valid(spaceM)) }
     @Query(filter: #Predicate<CategoryItem> { $0.deleted == false }) private var allCategories: [CategoryItem]
-    @AppStorage("space") private var spaceC = ""
+    @Environment(\.harinaSpace) private var spaceC
     private var categories: [CategoryItem] { allCategories.inSpace(Spaces.valid(spaceC)) }
     @EnvironmentObject private var sync: SyncService
     @Query(filter: #Predicate<PlanLineItem> { $0.deleted == false }) private var allLines: [PlanLineItem]
@@ -151,6 +151,8 @@ struct MonthView: View {
     @State private var currency: String?
     @State private var showPlan = false
     @State private var showReview = false
+    /// A shared space opened from its block (docs/design/one-view.md).
+    @State private var openSpace: String?
 
     private var inMonth: [Movement] { movements.filter { month.contains($0.occurredAt) } }
     private var currencies: [String] {
@@ -177,7 +179,8 @@ struct MonthView: View {
     var body: some View {
         let spent = total("expense", in: inMonth)
         let earned = total("income", in: inMonth)
-        let pending = movements.filter(\.isPendingReview).count
+        // «Por revisar» counts every space from the personal summary; the review list is merged too.
+        let pending = (Spaces.valid(spaceM).isEmpty ? allMovements : movements).filter(\.isPendingReview).count
         let brain = Smart.brain(movements: movements, categories: categories)
         // With the person's answers: «no» stays out of the estimate (docs/design/fixed-charge-confirmation.md).
         let recurring = FixedChoices.answered(brain.recurring, allChoices, space: Spaces.valid(spaceM))
@@ -185,8 +188,11 @@ struct MonthView: View {
             ? Insights.projectMonth(movements.map(\.dto), recurring: recurring.filter { $0.choice != "no" }, currency: cur) : nil
         let ym = MoneyTools.month(month.start)
         let here = Spaces.valid(spaceM)
+        // The personal plan includes what the person puts into each shared space (docs/adr/0009-money-across-spaces.md).
         let plan = PlanTools.plan(allLines.inSpace(here).filter { $0.month == ym }.map(\.dto), yearly: allYearly.inSpace(here).map(\.dto),
-                                  movements.map(\.dto), month: ym).byCurrency.first { $0.currency == cur }
+                                  movements.map(\.dto), month: ym,
+                                  extra: here.isEmpty ? Aporte.lines(ym, lines: allLines, movements: allMovements) : [])
+            .byCurrency.first { $0.currency == cur }
         let prevStart = Calendar.current.date(byAdding: .month, value: -1, to: month.start)!
         let hadLastMonth = movements.contains { $0.kind == "expense" && $0.currency == cur && $0.occurredAt >= prevStart && $0.occurredAt < month.start }
         // The order follows the questions (docs/design/ux-journeys.md): how am I doing, what do I have
@@ -194,13 +200,15 @@ struct MonthView: View {
         ScrollView {
             VStack(spacing: 16) {
                 header
-                TabsNotice(movements: movements)
-                FirstWeekCard()
+                if here.isEmpty {
+                    TabsNotice(movements: movements)
+                    FirstWeekCard()
+                }
                 CloseCard(movements: movements)
                 NudgeCard(movements: movements, recurring: recurring, currency: cur)
                 hero(spent: spent, earned: earned, projection: projection, plan: plan)
                 TodayCard(movements: movements, pending: pending) { showReview = true }
-                HomeCard()
+                HomeCard(month: ym) { openSpace = $0 }
                 BudgetsCard(currency: cur, movements: movements)
                 if spent > 0 || hadLastMonth { PaceCard(month: month, currency: cur, movements: movements) }
                 categoriesCard(spent: spent)
@@ -212,10 +220,13 @@ struct MonthView: View {
             .padding(.bottom, 24)
         }
         .background(Theme.background)
-        .toolbar(.hidden, for: .navigationBar)
+        // Inside a shared space the bar brings the way back to «Tu mes».
+        .toolbar(here.isEmpty ? .hidden : .automatic, for: .navigationBar)
+        .navigationBarTitleDisplayMode(.inline)
         .refreshable { await sync.sync() }
-        .navigationDestination(isPresented: $showPlan) { PlanView(month: MoneyTools.month(month.start)) }
-        .navigationDestination(isPresented: $showReview) { ReviewView() }
+        .navigationDestination(isPresented: $showPlan) { PlanView(month: MoneyTools.month(month.start)).environment(\.harinaSpace, here) }
+        .navigationDestination(isPresented: $showReview) { ReviewView().environment(\.harinaSpace, here) }
+        .navigationDestination(item: $openSpace) { sp in MonthView(tab: $tab).environment(\.harinaSpace, sp) }
     }
 
     private func headline(_ plan: PlanTools.CurrencyPlan, past: Bool) -> String {
@@ -234,8 +245,14 @@ struct MonthView: View {
         HStack(alignment: .bottom) {
             VStack(alignment: .leading, spacing: 2) {
                 Text(Greeting.key).font(.subheadline.weight(.semibold)).foregroundStyle(.secondary)
-                Text("month.title").font(.largeTitle.weight(.heavy)).tracking(-0.8)
-                SpacePicker()
+                let here = Spaces.valid(spaceM)
+                Group {
+                    if !here.isEmpty { Text(verbatim: Spaces.name(here)) } else if Spaces.multi { Text("month.titleYours") } else { Text("month.title") }
+                }
+                .font(.largeTitle.weight(.heavy)).tracking(-0.8)
+                if !here.isEmpty {
+                    Label(Spaces.whoSees(here), systemImage: "person.2.fill").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                }
             }
             Spacer()
             HStack(spacing: 2) {
@@ -555,13 +572,16 @@ struct MovementRow: View {
                 Text(movement.merchant ?? movement.note ?? (movement.kind == "saving" ? L("pots.saving") : movement.kind == "withdrawal" ? L("pots.withdrawal") : category?.displayName ?? String(localized: "category.none")))
                     .font(.body.weight(.semibold)).lineLimit(1)
                 HStack(spacing: 4) {
+                    SpaceTag(space: movement.space)
                     if movement.source == "apple_pay" { Image(systemName: "bolt.fill").foregroundStyle(Theme.warn).font(.caption2) }
                     if movement.categoryAuto == 1 {
                         Image(systemName: "sparkles").foregroundStyle(Color(hex: 0xFF4F6D)).font(.caption2).accessibilityLabel("auto.mark")
                     }
                     // Income needs no category, so it does not say «Sin categoría».
+                    // «Tarjeta de Ana» when someone else's card paid it (docs/adr/0009-money-across-spaces.md).
                     Text(verbatim: [category?.displayName ?? (movement.kind == "income" ? L("form.income") : String(localized: "category.none")),
-                                    Spaces.addedBy(movement)].compactMap { $0 }.joined(separator: " · ")).lineLimit(1)
+                                    Spaces.cardOf(movement), Spaces.cardOf(movement) == nil ? Spaces.addedBy(movement) : nil]
+                        .compactMap { $0 }.joined(separator: " · ")).lineLimit(1)
                 }
                 .font(.caption)
                 .foregroundStyle(.secondary)
@@ -607,14 +627,15 @@ struct DayGroups: View {
                 HStack {
                     Text(Formatting.dayHeader(group.day)).textCase(.uppercase)
                     Spacer()
-                    Text(Formatting.dayTotals(group.list)).monospacedDigit()
+                    // Spaces are never added up (docs/design/one-view.md).
+                    if Set(group.list.map(\.space)).count == 1 { Text(Formatting.dayTotals(group.list)).monospacedDigit() }
                 }
                 .font(.caption.weight(.bold))
                 .foregroundStyle(.secondary)
                 .padding(.top, 10)
                 ForEach(group.list.sorted { $0.occurredAt > $1.occurredAt }) { m in
                     Button { editing = m } label: {
-                        MovementRow(movement: m, category: categories.first { $0.id == m.categoryId })
+                        MovementRow(movement: m, category: categories.first { $0.space == m.space && $0.id == m.categoryId })
                     }
                     .buttonStyle(.plain)
                     .padding(.vertical, 5)
@@ -684,14 +705,17 @@ enum MovementActions {
     }
 }
 
+/// docs/design/one-view.md: every space in one list, with «Todo», «Personal», «Casa» chips; the search
+/// looks in all of them. Inside a shared space, only that space.
 struct MovementsView: View {
     @Query(filter: #Predicate<Movement> { $0.deleted == false }, sort: \Movement.occurredAt, order: .reverse)
     private var allMovements: [Movement]
-    @AppStorage("space") private var spaceM = ""
-    private var movements: [Movement] { allMovements.inSpace(Spaces.valid(spaceM)) }
+    @Environment(\.harinaSpace) private var spaceM
+    @State private var spaceFilter: String?
+    private var scope: String? { Spaces.valid(spaceM).isEmpty ? spaceFilter : Spaces.valid(spaceM) }
+    private var movements: [Movement] { scope.map { allMovements.inSpace($0) } ?? allMovements }
     @Query(filter: #Predicate<CategoryItem> { $0.deleted == false }) private var allCategories: [CategoryItem]
-    @AppStorage("space") private var spaceC = ""
-    private var categories: [CategoryItem] { allCategories.inSpace(Spaces.valid(spaceC)) }
+    private func category(_ m: Movement) -> CategoryItem? { allCategories.first { $0.space == m.space && $0.id == m.categoryId } }
     @State private var query = ""
     @State private var filter = "all"
     @State private var editing: Movement?
@@ -702,7 +726,7 @@ struct MovementsView: View {
         let q = MerchantKey.normalize(query)
         return movements.filter { m in
             (filter == "all" || (filter == "review" ? m.isPendingReview : m.kind == filter || m.source == filter))
-                && (q.isEmpty || MerchantKey.normalize("\(m.merchant ?? "") \(m.note ?? "") \(categories.first { $0.id == m.categoryId }?.displayName ?? "")").contains(q))
+                && (q.isEmpty || MerchantKey.normalize("\(m.merchant ?? "") \(m.note ?? "") \(category(m)?.displayName ?? "")").contains(q))
         }
     }
 
@@ -726,6 +750,22 @@ struct MovementsView: View {
                 }
             }
             Section {
+                if Spaces.multi && Spaces.valid(spaceM).isEmpty {
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 8) {
+                            Button { withAnimation(.snappy) { spaceFilter = nil } } label: { Text("spaces.all") }
+                                .buttonStyle(ChipStyle(selected: spaceFilter == nil))
+                            ForEach(Spaces.all, id: \.self) { sp in
+                                Button { withAnimation(.snappy) { spaceFilter = sp } } label: {
+                                    Label(Spaces.name(sp), systemImage: sp.isEmpty ? "person.fill" : "person.2.fill")
+                                }
+                                .buttonStyle(ChipStyle(selected: spaceFilter == sp))
+                            }
+                        }
+                    }
+                    .listRowBackground(Color.clear)
+                    .listRowInsets(EdgeInsets())
+                }
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 8) {
                         ForEach(Self.filters, id: \.self) { f in
@@ -745,7 +785,7 @@ struct MovementsView: View {
                 Section {
                     ForEach(group.list.sorted { $0.occurredAt > $1.occurredAt }) { m in
                         Button { editing = m } label: {
-                            MovementRow(movement: m, category: categories.first { $0.id == m.categoryId })
+                            MovementRow(movement: m, category: category(m))
                         }
                         .buttonStyle(.plain)
                         // Swipe left to delete, right to edit; or hold for both.
@@ -763,7 +803,8 @@ struct MovementsView: View {
                     HStack {
                         Text(Formatting.dayHeader(group.day))
                         Spacer()
-                        Text(Formatting.dayTotals(group.list)).monospacedDigit()
+                        // Spaces are never added up (docs/design/one-view.md).
+                        if Set(group.list.map(\.space)).count == 1 { Text(Formatting.dayTotals(group.list)).monospacedDigit() }
                     }
                 }
             }
@@ -772,7 +813,6 @@ struct MovementsView: View {
         .scrollContentBackground(.hidden)
         .background(Theme.background)
         .navigationTitle("movements.title")
-        .toolbar { ToolbarItem(placement: .topBarTrailing) { SpacePicker() } }
         .searchable(text: $query, prompt: Text("movements.search"))
         .movementEditing(editing: $editing, deleting: $deleting)
     }
@@ -780,21 +820,21 @@ struct MovementsView: View {
 
 // MARK: - Review
 
+/// «Por revisar» of every space (or of the one in view); each movement with its space's categories.
 struct ReviewView: View {
     @Environment(\.modelContext) private var context
     @Query(filter: #Predicate<Movement> { $0.deleted == false }, sort: \Movement.occurredAt, order: .reverse)
     private var allMovements: [Movement]
-    @AppStorage("space") private var spaceM = ""
-    private var movements: [Movement] { allMovements.inSpace(Spaces.valid(spaceM)) }
+    @Environment(\.harinaSpace) private var spaceM
+    private var movements: [Movement] { Spaces.valid(spaceM).isEmpty ? allMovements : allMovements.inSpace(Spaces.valid(spaceM)) }
     @Query(filter: #Predicate<CategoryItem> { $0.deleted == false }) private var allCategories: [CategoryItem]
-    @AppStorage("space") private var spaceC = ""
-    private var categories: [CategoryItem] { allCategories.inSpace(Spaces.valid(spaceC)) }
     @EnvironmentObject private var sync: SyncService
 
     var body: some View {
         let pending = movements.filter(\.isPendingReview)
-        let sorted = categories.sorted { $0.displayName < $1.displayName }
-        let brain = Smart.brain(movements: movements, categories: categories)
+        let spaces = Set(pending.map(\.space))
+        let sortedBy = Dictionary(uniqueKeysWithValues: spaces.map { sp in (sp, allCategories.inSpace(sp).sorted { $0.displayName < $1.displayName }) })
+        let brains = Dictionary(uniqueKeysWithValues: spaces.map { sp in (sp, Smart.brain(movements: allMovements.inSpace(sp), categories: allCategories.inSpace(sp))) })
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
                 if pending.isEmpty {
@@ -803,7 +843,9 @@ struct ReviewView: View {
                     Text("review.intro").font(.subheadline).foregroundStyle(.secondary)
                     ForEach(pending) { m in
                         // The decision model ranks the categories; the best one is highlighted when it is likely.
-                        let ranking = m.needsReview ? (best: CategoryItem?.none, ranked: sorted) : brain.ranking(for: m, suggested: m.suggestedCategoryId)
+                        let sorted = sortedBy[m.space] ?? []
+                        let ranking = m.needsReview || brains[m.space] == nil ? (best: CategoryItem?.none, ranked: sorted)
+                            : brains[m.space]!.ranking(for: m, suggested: m.suggestedCategoryId)
                         let suggestion = ranking.best
                         VStack(alignment: .leading, spacing: 12) {
                             NavigationLink { MovementForm(movement: m) } label: {
@@ -841,7 +883,6 @@ struct ReviewView: View {
         }
         .background(Theme.background)
         .navigationTitle("review.title")
-        .toolbar { ToolbarItem(placement: .topBarTrailing) { SpacePicker() } }
         .sensoryFeedback(.success, trigger: pending.count)
     }
 

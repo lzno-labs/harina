@@ -532,12 +532,34 @@ extension SyncService {
         old.deleted = 1; old.updated_at = now
         var moved = m.dto
         moved.space_id = Spaces.wire(space); moved.updated_at = now; moved.deleted = 0
-        if let c = m.categoryId, CategoryStore.item(c, space: space, context).map({ !$0.deleted }) != true { moved.category_id = nil }
-        if let a = m.accountId, (try? context.fetch(FetchDescriptor<AccountItem>(predicate: #Predicate { $0.id == a })).first)?.space != space {
-            moved.account_id = nil
+        // The category travels: the same one there (by id or name), or a copy made there (docs/design/one-view.md).
+        var newCategory: CategoryDTO?
+        if let c = m.categoryId {
+            let there = ((try? context.fetch(FetchDescriptor<CategoryItem>(predicate: #Predicate { $0.space == space }))) ?? []).filter { !$0.deleted }
+            let source = CategoryStore.item(c, space: m.space, context).flatMap { $0.deleted ? nil : $0 }
+            if there.contains(where: { $0.id == c }) {
+                moved.category_id = c
+            } else if let source, let same = there.first(where: { MerchantKey.normalize($0.displayName) == MerchantKey.normalize(source.displayName) }) {
+                moved.category_id = same.id
+            } else if let source {
+                var copy = source.dto
+                copy.space_id = Spaces.wire(space); copy.updated_at = now; copy.deleted = 0
+                newCategory = copy
+            } else {
+                moved.category_id = nil
+            }
+        }
+        // The card stays, pointing to the space it belongs to (docs/adr/0009-money-across-spaces.md).
+        let from = m.accountSpace ?? m.space
+        if let a = m.accountId, (try? context.fetch(FetchDescriptor<AccountItem>(predicate: #Predicate { $0.id == a })).first).map({ !$0.deleted }) == true {
+            moved.account_space_id = from == space ? "" : (from.isEmpty ? Spaces.personalId ?? "" : from)
+        } else {
+            moved.account_id = nil; moved.account_space_id = ""
         }
         // A move succeeds or fails whole (no `partial`): the old space keeps it if the new one refuses it.
-        _ = try await request("/api/sync", method: "POST", body: JSONEncoder().encode(PushRequest(changes: SyncRecords(transactions: [old, moved]).clipped())), timeout: 15)
+        let changes = SyncRecords(categories: newCategory.map { [$0] } ?? [], transactions: [old, moved])
+        _ = try await request("/api/sync", method: "POST", body: JSONEncoder().encode(PushRequest(changes: changes.clipped())), timeout: 15)
+        if let newCategory { context.insert(CategoryItem(newCategory, dirty: false)) }
         m.update(from: moved)
         try? context.save()
     }
