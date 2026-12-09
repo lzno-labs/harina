@@ -51,6 +51,8 @@ export const ENTITIES = {
     ["occurred_at", "date", { required: true }],
     // docs/design/pot-accounts.md: the pot's account the money went into or came out of.
     ["pot_account_id", "id", { keep: true }],
+    // docs/adr/0009-money-across-spaces.md: the space of account_id when it is not this one.
+    ["account_space_id", "id", { keep: true }],
   ],
   // docs/design/budgets-reminders-savings.md
   reminders: [
@@ -90,6 +92,8 @@ export const ENTITIES = {
     ["category_ids", "idlist", { max: 20 }],
     ["done", "bool", {}],
     ["note", "string", { max: 500 }],
+    // docs/adr/0009-money-across-spaces.md: the member whose contribution this income line is.
+    ["member_id", "id", { keep: true }],
   ],
   yearly_expenses: [
     ["name", "string", { required: true, max: 100 }],
@@ -254,6 +258,20 @@ async function withKept(db, entity, space, rec) {
   return old ? { ...old, ...rec } : rec;
 }
 
+/**
+ * A movement may be paid with an account of another space only if the person pushing is in that
+ * space, or the value is the one already stored (docs/adr/0009-money-across-spaces.md).
+ */
+async function checkAccountSpace(db, space, row, who) {
+  const other = row.account_space_id;
+  if (!other || other === space || who.spaces.includes(other)) {
+    if (other === space) row.account_space_id = null;
+    return;
+  }
+  const old = await db.first("SELECT account_space_id FROM transactions WHERE space_id = ? AND id = ?", [space, row.id]);
+  if (old?.account_space_id !== other) throw new ValidationError("invalid_record", "transactions.account_space_id");
+}
+
 /** The field a validation detail names: "transactions.note is required" gives "note". */
 function fieldOf(detail) {
   const f = String(detail ?? "").split(" ")[0].split(".")[1];
@@ -297,6 +315,7 @@ export async function push(db, changes, who, now = Date.now(), { partial = false
         const space = rec?.space_id ?? who.personal;
         if (typeof space !== "string" || !who.spaces.includes(space)) throw new ValidationError("invalid_space", `${entity}.space_id`);
         const row = validateRecord(entity, await withKept(db, entity, space, rec), now);
+        if (entity === "transactions") await checkAccountSpace(db, space, row, who);
         // Moving a movement to another space keeps who added it, if that person is in the space too.
         const by = typeof rec.created_by === "string" && rec.created_by !== who.userId && (await isMember(db, space, rec.created_by)) ? rec.created_by : who.userId;
         group.rows.push([entity, { ...row, space_id: space, created_by: by }]);

@@ -588,3 +588,17 @@ dialog.sheet::backdrop { background: rgba(5, 6, 12, 0.55); backdrop-filter: blur
 .reminder.cut details { margin-top: 4px; }
 .reminder.cut summary { cursor: pointer; color: var(--brand-2); font-weight: 600; font-size: 13px; }
 .reminder.cut details p { margin: 6px 0 0; font-size: 13px; }
+
+/* docs/design/one-view.md: every space on the same screens. */
+.space-tag { display: inline-flex; align-items: center; gap: 3px; padding: 1px 7px; margin-right: 6px; border-radius: 999px; background: var(--surface-2); color: var(--text); font-size: 11.5px; font-weight: 700; vertical-align: 1px; }
+.space-tag svg { width: 12px; height: 12px; }
+.space-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-bottom: 14px; }
+.space-bar .link-btn { display: inline-flex; align-items: center; gap: 4px; }
+.space-head { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; margin: 26px 0 8px; }
+.space-head h2 { margin: 0; }
+.space-head small { display: inline-flex; align-items: center; gap: 4px; }
+.space-head small svg { width: 14px; height: 14px; }
+.seg.spaces { grid-auto-flow: column; grid-auto-columns: 1fr; grid-template-columns: none; margin-bottom: 4px; }
+.seg.spaces button { display: inline-flex; align-items: center; justify-content: center; gap: 5px; }
+.seg.spaces svg { width: 15px; height: 15px; }
+.home-line small { display: block; }

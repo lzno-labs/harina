@@ -91,7 +91,9 @@
       }
     },
     "tabsMoved": "Cambiamos las pestañas: lo que hay que revisar ahora está en «Para hoy» y en Movimientos, y el plan tiene su propia pestaña con pagos, sobres, ahorros, deudas y gastos anuales.",
-    "gotIt": "Entendido"
+    "gotIt": "Entendido",
+    "titleSpace": "{name}",
+    "titleYours": "Tu mes"
   },
   "form": {
     "titleNew": "Anotar movimiento",
@@ -120,7 +122,9 @@
     "suggestedShort": "Sugerida",
     "saveExpense": "Guardar gasto",
     "saveIncome": "Guardar ingreso",
-    "edit": "Editar"
+    "edit": "Editar",
+    "yourCard": "Tu tarjeta: {name}",
+    "yourCardHint": "Solo tú ves su nombre y su saldo; los demás ven «Tarjeta de» y tu nombre."
   },
   "review": {
     "title": "Por revisar",
@@ -546,6 +550,7 @@
       "plan_month": "Mes del plan, AAAA-MM",
       "adjust_to_actual": "true para que cada línea de gasto que se pasó el mes anterior empiece en lo que de verdad se gastó",
       "plan_lines": "Líneas del plan, hasta 100",
+      "plan_member": "Solo en un espacio compartido y en un ingreso: nombre del miembro cuyo aporte es esta línea («Aporte Ana»). Su plan personal la muestra como «Aporte a Casa». Vacío lo quita",
       "plan_line": "Id de una línea que ya existe, para cambiarle el nombre o la moneda; sin él se busca por tipo, moneda y nombre",
       "plan_name": "Nombre de la línea, por ejemplo Salario, Hipoteca o Súper",
       "plan_amount": "Monto planeado, por ejemplo 250000 o 12.50",
@@ -626,6 +631,7 @@
       "tooManyItems": "Son demasiados: envía hasta 100 por llamada.",
       "repeated": "Repite otro elemento de la misma llamada.",
       "notFoundItem": "No existe; revisa el id o el nombre con la herramienta de lista.",
+      "member": "El aporte de un miembro solo va en un ingreso de un espacio compartido, con el nombre de alguien de ese espacio.",
       "recurringNotFound": "No hay un cobro que se repita con ese comercio; revisa el nombre con list_recurring.",
       "recurringCurrency": "Ese comercio cobra en más de una moneda; di cuál:",
       "name": "Falta el nombre.",
@@ -716,7 +722,15 @@
     "hint": "Lo de tu espacio Personal solo lo ves tú. En un espacio compartido, sus miembros ven y anotan juntos. Una tarjeta pertenece a un espacio: sus pagos con Apple Pay caen ahí.",
     "cardSpace": "Espacio de {name}",
     "moveTo": "Mover a otro espacio",
-    "moved": "Movido a {name}."
+    "moved": "Movido a {name}.",
+    "seenBy": "Lo ve {names}",
+    "onlyYou": "Solo tú",
+    "cardOf": "Tarjeta de {name}",
+    "backToMonth": "Tu mes",
+    "backToAll": "Todo junto",
+    "all": "Todo",
+    "where": "Dónde va",
+    "firstShared": "Esto va a {name}. {who}: va a ver el monto, el comercio y la nota. ¿Sigues?"
   },
   "budgets": {
     "title": "Sobres",
@@ -873,7 +887,14 @@
     "soFarDetail": "Hasta hoy: entró {income}, gastaste {spent}, sin plan {unplanned}",
     "more": "Más del plan",
     "shareName": "Aporte a {name}",
-    "addShare": "Aporte a {name}"
+    "addShare": "Aporte a {name}",
+    "mine": "Mi plan",
+    "paidSoFar": "pagado {amount}",
+    "memberPaid": "{name} pagó {amount}",
+    "aporteName": "Aporte {name}",
+    "member": "Aporte de",
+    "noMember": "Nadie en particular",
+    "memberHint": "Si es el aporte de alguien, su plan personal lo muestra como «Aporte a Casa» y Harina suma lo que ya pagó."
   },
   "yearly": {
     "title": "Gastos anuales",
@@ -932,6 +953,7 @@
       "over": "En rojo: cierras en {amount}"
     },
     "due": "{count} por pagar esta semana",
-    "nothing": "Nada pendiente"
+    "nothing": "Nada pendiente",
+    "put": "pusiste {paid} de {planned}"
   }
 }

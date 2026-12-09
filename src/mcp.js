@@ -17,7 +17,7 @@ import { parseAmount } from "../public/money.js";
 export const MODERN_VERSIONS = ["2026-07-28"];
 export const LEGACY_VERSIONS = ["2025-11-25", "2025-06-18", "2025-03-26"];
 const VERSION_KEY = "io.modelcontextprotocol/protocolVersion";
-const SERVER_INFO = { name: "harina", version: "1.9.0" };
+const SERVER_INFO = { name: "harina", version: "1.10.0" };
 
 class RpcError extends Error {
   constructor(code, message, data, status = 200) {
@@ -77,6 +77,8 @@ function buildTransaction(args, { cfg, who, categories, accounts, pots }) {
     currency,
     category_id: category?.id ?? null,
     account_id: account?.id ?? null,
+    // docs/adr/0009-money-across-spaces.md: a shared movement paid with the person's own account.
+    account_space_id: account && account.space_id !== space ? account.space_id : null,
     pot_id: pot?.id ?? null,
     merchant: text(args.merchant, 200) ?? (moving ? pot?.name ?? null : null),
     note: text(args.note, 1000),

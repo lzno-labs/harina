@@ -104,3 +104,25 @@ test("deleting an account leaves its shared spaces in the hands of the others", 
   assert.equal(view.records.transactions.filter((t) => t.space_id === casa).length, 1);
   assert.deepEqual(view.spaces.find((s) => s.id === casa).members.map((m) => m.role), ["owner"]);
 });
+
+test("a shared movement can be paid with a member's own card; others keep it but cannot set it", async () => {
+  const { call, ana, beto, casa } = await household();
+  const post = (who, rec) => call("/api/sync", { method: "POST", headers: who.headers, body: { changes: { transactions: [rec] } } });
+  const card = { space_id: casa, account_id: "visa-ana", account_space_id: ana.personal };
+  assert.equal((await post(ana, tx({ id: "super", ...card }))).status, 200);
+  // Beto edits the note of Ana's purchase: the card stays.
+  assert.equal((await post(beto, tx({ id: "super", ...card, note: "con leche", updated_at: Date.now() + 5 }))).status, 200);
+  // Beto cannot charge a new movement to Ana's personal space.
+  const refused = await post(beto, tx({ id: "otro", ...card }));
+  assert.equal((await refused.json()).error, "invalid_record");
+  const seen = await (await call("/api/sync?since=0", { headers: beto.headers })).json();
+  const row = seen.records.transactions.find((t) => t.id === "super");
+  assert.equal(row.account_space_id, ana.personal);
+  assert.equal(row.note, "con leche");
+  const members = seen.spaces.find((s) => s.id === casa).members;
+  assert.equal(members.find((m) => m.name === "Ana").personal, ana.personal);
+  // The movement's own space is stored as empty.
+  await post(ana, tx({ id: "propio", account_id: "visa-ana", account_space_id: ana.personal }));
+  const mine = await (await call("/api/sync?since=0", { headers: ana.headers })).json();
+  assert.equal(mine.records.transactions.find((t) => t.id === "propio").account_space_id, null);
+});

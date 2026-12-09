@@ -283,3 +283,28 @@ test("clear answers: whether a month has a plan, the personal space's name, and 
   assert.match((await tool("simulate_loan_payment", { account: "BAC Visa" })).content[0].text, /no es un préstamo.*Casa BCR/);
   assert.match((await tool("simulate_loan_payment", { account: "Nada" })).content[0].text, /No existe esa cuenta.*Casa BCR/);
 });
+
+test("a shared income line can be a member's aporte: the personal plan shows it with what they paid", async () => {
+  const { call, login, data, tool } = await ready();
+  const month = dayCR().slice(0, 7);
+  const casa = await (await call("/api/spaces", { method: "POST", headers: await login(), body: { name: "Casa" } })).json();
+  const accounts = await data("save_account", { name: "Visa", kind: "card" });
+  const shared = await data("save_plan_lines", { month, space: "Casa", lines: [{ name: "Aporte mío", kind: "income", amount: "50000", member: "Primera" }] });
+  assert.equal(shared.errors.length, 0, JSON.stringify(shared.errors));
+  // A Casa purchase on the personal card counts as paid by the person, and keeps the card.
+  const added = await data("add_transaction", { amount: "20000", merchant: "Super", space: "Casa", account: "Visa" });
+  assert.ok(added.added.id);
+  const plan = await data("get_plan", { month, space: "personal" });
+  const aporte = plan.lines.find((l) => l.derived_from);
+  assert.equal(aporte.derived_from.space_id, casa.id);
+  assert.equal(aporte.kind, "expense");
+  assert.match(aporte.amount, /50000/);
+  assert.match(aporte.actual, /20000/);
+  const casaPlan = await data("get_plan", { month, space: "Casa" });
+  assert.equal(casaPlan.lines[0].member, "Primera");
+  assert.match(casaPlan.contributions[0].paid, /20000/);
+  // A member only goes on a shared income line.
+  const bad = await tool("save_plan_lines", { month, lines: [{ name: "X", kind: "income", amount: "1", member: "Primera" }] });
+  assert.match(JSON.stringify(bad), /aporte de un miembro/);
+  assert.ok(accounts.created);
+});

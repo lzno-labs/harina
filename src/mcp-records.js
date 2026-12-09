@@ -129,14 +129,21 @@ function editRows(item, c, who) {
       row.category_id = cat.id;
     }
   } else if (moved && row.category_id && !cats.some((x) => x.id === row.category_id)) row.category_id = null;
+  // A shared movement can be paid with the person's own accounts (docs/adr/0009-money-across-spaces.md).
+  const own = row.space_id === who.personal ? [] : inSpace(c.allAccounts, who.personal);
   if (has(item, "account")) {
-    if (item.account === null || item.account === "") row.account_id = null;
+    if (item.account === null || item.account === "") Object.assign(row, { account_id: null, account_space_id: null });
     else {
-      const a = findAccount(accs, item.account);
-      if (!a) return { error: accs.length ? `${t("mcp.errors.account")} ${listOf(accs, (x) => x.name)}` : t("mcp.errors.noAccounts") };
-      row.account_id = a.id;
+      const a = findAccount([...accs, ...own], item.account);
+      if (!a) return { error: accs.length + own.length ? `${t("mcp.errors.account")} ${listOf([...accs, ...own], (x) => x.name)}` : t("mcp.errors.noAccounts") };
+      Object.assign(row, { account_id: a.id, account_space_id: a.space_id === row.space_id ? null : a.space_id });
     }
-  } else if (moved && row.account_id && !accs.some((x) => x.id === row.account_id)) row.account_id = null;
+  } else if (moved && row.account_id) {
+    // The card stays: it now points to the space it belongs to, or is cleared if that is not the person's.
+    const from = tx.account_space_id || tx.space_id;
+    const keeps = from === row.space_id || who.spaces.includes(from);
+    Object.assign(row, keeps ? { account_space_id: from === row.space_id ? null : from } : { account_id: null, account_space_id: null });
+  }
   let pot;
   if (has(item, "pot")) {
     if (item.pot === null || item.pot === "") pot = null;
