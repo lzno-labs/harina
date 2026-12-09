@@ -117,11 +117,14 @@ public enum PlanTools {
         public var closed = false
     }
 
-    /// A month's plan against what happened, per currency.
+    /// A month's plan against what happened, per currency. `extra`: derived lines with their own
+    /// actual, like «Aporte a Casa» (CrossSpace.aporteLines).
     public static func plan(_ lines: [PlanLineDTO], yearly: [YearlyExpenseDTO], _ txs: [TransactionDTO], month: String,
-                            now: Date = Date(), calendar cal: Calendar = .current) -> PlanState {
+                            now: Date = Date(), calendar cal: Calendar = .current, extra: [CrossSpace.DerivedLine] = []) -> PlanState {
         let closed = month < MoneyTools.month(now, calendar: cal)
-        let mine = lines.filter { ($0.deleted ?? 0) == 0 && $0.month == month }
+        let derived = extra.filter { $0.month == month }
+        let mine = lines.filter { ($0.deleted ?? 0) == 0 && $0.month == month } + derived.map(\.line)
+        let derivedActual = Dictionary(derived.map { ($0.id, $0.actual) }, uniquingKeysWith: { a, _ in a })
         let inMonth = txs.filter { t in
             guard (t.deleted ?? 0) == 0, t.kind == "expense" || t.kind == "income", let d = ISODate.date(t.occurred_at) else { return false }
             return MoneyTools.month(d, calendar: cal) == month
@@ -130,6 +133,7 @@ public enum PlanTools {
         let currencies = Set(mine.map(\.currency) + inMonth.map(\.currency) + Array(aside.keys))
         var actual: [String: Int64?] = [:]
         for l in mine {
+            if let d = derivedActual[l.id] { actual[l.id] = d; continue }
             let ids = Set(l.categoryIds)
             actual[l.id] = ids.isEmpty ? .some(nil)
                 : inMonth.filter { $0.kind == l.kind && $0.currency == l.currency && $0.category_id.map(ids.contains) == true }
@@ -142,7 +146,9 @@ public enum PlanTools {
             let a = aside[cur] ?? 0
             let txc = inMonth.filter { $0.currency == cur }
             let actualIncome = txc.filter { $0.kind == "income" }.reduce(Int64(0)) { $0 + $1.amount_minor }
+            // What the person paid in a shared space left their pocket too (docs/adr/0009-money-across-spaces.md).
             let actualSpent = txc.filter { $0.kind == "expense" }.reduce(Int64(0)) { $0 + $1.amount_minor }
+                + derived.filter { $0.currency == cur }.reduce(Int64(0)) { $0 + $1.actual }
             let covered = Set(ls.filter { $0.kind == "expense" }.flatMap(\.categoryIds))
             let unplanned = txc.filter { $0.kind == "expense" && !($0.category_id.map(covered.contains) ?? false) }
                 .reduce(Int64(0)) { $0 + $1.amount_minor }

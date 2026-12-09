@@ -15,6 +15,7 @@
 "greeting.evening" = "Buenas noches";
 
 "month.title" = "Resumen";
+"month.titleYours" = "Tu mes";
 "month.previous" = "Mes anterior";
 "month.next" = "Mes siguiente";
 "month.spent %@" = "Gastado %@";
@@ -413,6 +414,13 @@
 "spaces.failedCode" = "El código no es válido, ya se usó o venció.";
 "spaces.moveTo" = "Mover a otro espacio";
 "spaces.moveFailed" = "No se pudo mover. Necesitas conexión.";
+"spaces.seenBy" = "Lo ve %@";
+"spaces.onlyYou" = "Solo tú";
+"spaces.cardOf" = "Tarjeta de %@";
+"spaces.all" = "Todo";
+"spaces.where" = "Dónde va";
+"spaces.firstShared" = "Esto va a %1$@. %2$@: va a ver el monto, el comercio y la nota. ¿Sigues?";
+"spaces.firstSharedYes" = "Sí, sigo";
 "app.done" = "Listo";
 "legal.before" = "Al crear tu cuenta aceptas los ";
 "legal.terms" = "términos de uso";
@@ -784,6 +792,13 @@
 "budgets.older" = "Sobres de antes";
 "plan.addShare %@" = "Aporte a %@";
 "plan.shareName %@" = "Aporte a %@";
+"plan.mine" = "Mi plan";
+"plan.paidSoFar %@" = "pagado %@";
+"plan.memberPaid %@ %@" = "%1$@ pagó %2$@";
+"plan.aporteName %@" = "Aporte %@";
+"plan.member" = "Aporte de";
+"plan.noMember" = "Nadie en particular";
+"plan.memberHint" = "Si es el aporte de alguien, su plan personal lo muestra como «Aporte a Casa» y Harina suma lo que ya pagó.";
 "loans.empty" = "No tienes préstamos.";
 "loans.add" = "Agregar préstamo";
 "loans.hint" = "Un préstamo es una cuenta de tipo préstamo: con su saldo, tasa y cuota ves cuándo terminas y cuánto ahorras con un abono.";
@@ -813,3 +828,8 @@
 "firstweek.accounts.text" = "Las tuyas, para que tus gastos caigan en tu espacio personal.";
 "firstweek.plan" = "Haz tu plan personal";
 "firstweek.plan.text" = "Tus ingresos, tus gastos y tu aporte a lo compartido.";
+
+/* One view for every space (docs/design/one-view.md) */
+"home.put %@ %@" = "pusiste %1$@ de %2$@";
+"form.yourCard" = "Tu tarjeta: %@";
+"form.yourCardHint" = "Solo tú ves su nombre y su saldo; los demás ven «Tarjeta de» y tu nombre.";

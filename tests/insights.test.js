@@ -89,3 +89,53 @@ test("month projection adds fixed charges still due and variable spending at the
   assert.ok(crc.projected > crc.spent + crc.fixedRemaining);
   assert.equal(projectMonth(txs, rec, "CRC", new Date("2026-11-02T12:00:00Z")), null, "too early in the month");
 });
+
+// ---------- money across spaces (docs/adr/0009-money-across-spaces.md) ----------
+
+import { aporteLines, chargedTo, contributions, paidBy, planStatus, suggestSpace } from "../public/insights.js";
+
+const members = [{ id: "u-ana", personal: "p-ana" }, { id: "u-luis", personal: "p-luis" }];
+const casaTx = (over) => ({ id: over.id, space_id: "casa", kind: "expense", amount_minor: 1000, currency: "CRC", occurred_at: "2026-12-05T12:00:00Z", created_by: "u-ana", ...over });
+
+test("a shared movement is paid by the card's owner, by whoever added it, or by nobody", () => {
+  assert.equal(paidBy(casaTx({ id: "a", account_id: "visa", account_space_id: "p-luis" }), members), "u-luis");
+  assert.equal(paidBy(casaTx({ id: "b" }), members), "u-ana");
+  assert.equal(paidBy(casaTx({ id: "c", account_id: "cuenta-casa" }), members), null);
+});
+
+test("the aporte line of a personal plan is the member's shared line, with what they paid", () => {
+  const lines = [
+    { id: "l1", month: "2026-12", kind: "income", member_id: "u-luis", amount_minor: 5000, currency: "CRC" },
+    { id: "l2", month: "2026-12", kind: "income", member_id: "u-ana", amount_minor: 7000, currency: "CRC" },
+    { id: "l3", month: "2026-11", kind: "income", member_id: "u-luis", amount_minor: 9999, currency: "CRC" },
+  ];
+  const txs = [
+    casaTx({ id: "a", account_id: "visa", account_space_id: "p-luis", amount_minor: 1500 }),
+    casaTx({ id: "b", kind: "saving", created_by: "u-luis", amount_minor: 500 }),
+    casaTx({ id: "c", amount_minor: 4000 }),
+    casaTx({ id: "d", created_by: "u-luis", occurred_at: "2026-11-30T12:00:00Z" }),
+  ];
+  const spaces = [{ id: "casa", kind: "shared", name: "Casa", members, lines, txs }, { id: "p-luis", kind: "personal", lines: [], txs: [] }];
+  const [line] = aporteLines(spaces, "u-luis", "2026-12");
+  assert.equal(line.amount_minor, 5000);
+  assert.equal(line.actual, 2000);
+  assert.deepEqual(line.source_ids, ["l1"]);
+  assert.deepEqual(contributions(lines, txs, members, "2026-12").map((c) => [c.member_id, c.paid]), [["u-luis", 2000], ["u-ana", 4000]]);
+  // In the personal close: planned 5000 (or more if more was paid), and the paid part counts as spent.
+  const st = planStatus([{ id: "sal", month: "2026-12", kind: "income", amount_minor: 10000, currency: "CRC" }], [], [], "2026-12", new Date("2026-12-10T12:00:00"), [line]);
+  const crc = st.byCurrency[0];
+  assert.equal(crc.estimatedClose, 5000);
+  assert.equal(crc.actualSpent, 2000);
+  assert.equal(st.actual[line.id], 2000);
+});
+
+test("a card's movements include those of other spaces charged to it; the merchant's last space is suggested", () => {
+  const all = [
+    { id: "1", space_id: "p-luis", account_id: "visa", merchant: "Super", occurred_at: "2026-12-01T10:00:00Z" },
+    casaTx({ id: "2", account_id: "visa", account_space_id: "p-luis", merchant: "Súper", occurred_at: "2026-12-03T10:00:00Z" }),
+    casaTx({ id: "3", account_id: "cuenta-casa" }),
+  ];
+  assert.deepEqual(chargedTo("p-luis", all).map((t) => t.id), ["1", "2"]);
+  assert.equal(suggestSpace(all, "SUPER"), "casa");
+  assert.equal(suggestSpace(all, "Farmacia"), null);
+});

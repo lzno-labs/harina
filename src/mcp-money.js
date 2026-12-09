@@ -2,12 +2,13 @@
 // expenses, envelopes, savings pots, reminders, what is due soon, and the accounts' setup. The
 // numbers come from the same functions the app uses (public/insights.js).
 import {
-  budgetStatus, cardCycle, copyPlan, loanProjection, merchantKey, planStatus, potAccounts, potBalance, reminderStatus, yearlySetAside, yearlyStatus,
+  aporteLines, budgetStatus, cardCycle, contributions, copyPlan, loanProjection, merchantKey, planStatus, potAccounts, potBalance, reminderStatus, yearlySetAside, yearlyStatus,
 } from "../public/insights.js";
 import {
   accountError, accountOut, amountOf, categoryError, categoryIds, categoryName, categoryNames, editable, findAccount, findCategory, findRow, findSpace, has, isDay,
   isMonth, loadData, localNow, namedSpace, localTxs, MAX_BATCH, money, moneyMap, monthIn, newRow, result, save, saveOne, signed, spaceError, str, t, text, toolError,
 } from "./mcp-common.js";
+import { listSpaces } from "./spaces.js";
 
 const CURRENCIES = ["CRC", "USD"];
 const PRIORITIES = [1, 2, 3, 4];
@@ -44,6 +45,17 @@ async function context(db, cfg, who, extra) {
 }
 
 const inSpace = (rows, space) => (space ? rows.filter((r) => r.space_id === space) : rows);
+
+/** Every space with its members (docs/adr/0009-money-across-spaces.md). */
+async function membersOf(db, who) {
+  return new Map((await listSpaces(db, who.userId)).map((s) => [s.id, s]));
+}
+
+/** A member of a shared space by id or name. */
+function findMember(space, value) {
+  const k = merchantKey(String(value ?? ""));
+  return space?.members.find((m) => m.id === value || (k && merchantKey(m.name ?? "") === k)) ?? null;
+}
 
 /** The space a read is limited to: none (every space), or the one the person named. */
 function readSpace(who, value) {
@@ -109,6 +121,10 @@ function lineOut(l, cats, actual, status) {
     alert: status?.level ?? null,
     note: l.note ?? null,
     space_id: l.space_id,
+    // docs/adr/0009-money-across-spaces.md: a shared income line that is one member's contribution,
+    // and the derived «Aporte a Casa» line of a personal plan (edited through the shared line).
+    member: l.member_name ?? null,
+    derived_from: l.derived ? { space_id: l.space_id, lines: l.source_ids } : null,
   };
 }
 
@@ -227,15 +243,22 @@ export const MONEY_READ_TOOLS = [
       if (sp.error) return toolError(sp.error);
       const c = await context(db, cfg, who, ["plan_lines", "yearly_expenses"]);
       const month = args.month ?? c.month;
-      const lines = inSpace(c.plan_lines, sp.space);
-      const st = planStatus(lines, inSpace(c.yearly_expenses, sp.space), inSpace(c.txs, sp.space), month, c.now);
-      const mine = lines.filter((l) => l.month === month).sort(lineOrder);
+      const spaces = await membersOf(db, who);
+      const named = (l) => ({ ...l, member_name: l.member_id ? (findMember(spaces.get(l.space_id), l.member_id)?.name ?? null) : null });
+      const lines = inSpace(c.plan_lines, sp.space).map(named);
+      // The personal plan includes what the person puts into each shared space.
+      const extra = sp.space === who.personal ? aporteLines([...spaces.values()].map((s) => ({ ...s, lines: inSpace(c.plan_lines, s.id), txs: inSpace(c.txs, s.id) })), who.userId, month) : [];
+      const st = planStatus(lines, inSpace(c.yearly_expenses, sp.space), inSpace(c.txs, sp.space), month, c.now, extra);
+      const mine = [...lines.filter((l) => l.month === month), ...extra].sort(lineOrder);
       const [y, m] = month.split("-").map(Number);
       const prev = m === 1 ? `${y - 1}-12` : `${y}-${String(m - 1).padStart(2, "0")}`;
       return result({
         month,
         lines: mine.map((l) => lineOut(l, c.cats, st.actual[l.id], st.lineStatus[l.id])),
         totals: totalsOut(st),
+        contributions: sp.space && spaces.get(sp.space)?.kind === "shared"
+          ? contributions(lines, inSpace(c.txs, sp.space), spaces.get(sp.space).members, month).map((x) => ({ member: findMember(spaces.get(sp.space), x.member_id)?.name ?? null, line: x.line.id, planned: money(x.line.amount_minor, x.line.currency), paid: money(x.paid, x.line.currency), currency: x.line.currency }))
+          : null,
         month_closed: st.closed,
         has_plan: mine.length > 0,
         previous_month_has_plan: !mine.length && lines.some((l) => l.month === prev),
@@ -362,7 +385,7 @@ export const MONEY_READ_TOOLS = [
  * One plan line to save: found by id, or by the same month, kind, currency and name, so saving the
  * same list twice changes nothing. Only the fields sent change.
  */
-function planLineRow(item, { cfg, month, inMonth, categories, space, strict }) {
+function planLineRow(item, { cfg, month, inMonth, categories, space, strict, spaceInfo }) {
   if (!item || typeof item !== "object") return fail("invalid");
   let existing = null;
   if (item.line) {
@@ -405,6 +428,14 @@ function planLineRow(item, { cfg, month, inMonth, categories, space, strict }) {
     row.category_ids = ids.ids;
   }
   if (has(item, "done")) row.done = Boolean(item.done);
+  if (has(item, "member")) {
+    if (item.member === null || item.member === "") row.member_id = null;
+    else {
+      const m = kind === "income" && spaceInfo?.kind === "shared" ? findMember(spaceInfo, item.member) : null;
+      if (!m) return fail("member");
+      row.member_id = m.id;
+    }
+  }
   return { row, key, created: !existing };
 }
 
@@ -500,6 +531,7 @@ const planLineItem = {
     currency: str("currency", { enum: CURRENCIES }),
     priority: int("priority", 1, 4, true),
     owner: str("owner"),
+    member: str("plan_member"),
     categories: categoriesParam,
     done: bool("done"),
     note: str("note"),
@@ -649,8 +681,9 @@ export const MONEY_WRITE_TOOLS = [
       if (!space) return toolError(spaceError(who));
       const c = await context(db, cfg, who, ["plan_lines"]);
       const inMonth = c.plan_lines.filter((l) => l.month === args.month);
+      const spaceInfo = (await membersOf(db, who)).get(space);
       const out = await saveBatch(db, who, "plan_lines", args.lines, (item) =>
-        planLineRow(item, { cfg, month: args.month, inMonth, categories: c.categories, space, strict: namedSpace(args) }),
+        planLineRow(item, { cfg, month: args.month, inMonth, categories: c.categories, space, strict: namedSpace(args), spaceInfo }),
       );
       if (out.error) return toolError(out.error);
       const after = await context(db, cfg, who, ["plan_lines", "yearly_expenses"]);

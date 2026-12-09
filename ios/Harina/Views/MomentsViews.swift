@@ -21,7 +21,7 @@ struct CloseCard: View {
     @Environment(\.modelContext) private var context
     @Query(filter: #Predicate<PlanLineItem> { $0.deleted == false }) private var allLines: [PlanLineItem]
     @Query(filter: #Predicate<YearlyItem> { $0.deleted == false }) private var allYearly: [YearlyItem]
-    @AppStorage("space") private var space = ""
+    @Environment(\.harinaSpace) private var space
     /// "space:month" of each close already put away, comma separated.
     @AppStorage("closeSeen") private var seen = ""
 
@@ -102,26 +102,35 @@ struct CloseCard: View {
     }
 }
 
-/// From the personal space, one line per shared space: its plan and what is due there this week.
-/// A tap switches to that space.
+/// Under «Tu mes», one block per shared space (docs/design/one-view.md): its plan's close, what is due
+/// there this week, and what the person put in against their aporte. A tap opens that space.
 struct HomeCard: View {
+    let month: String
+    let open: (String) -> Void
     @Query(filter: #Predicate<PlanLineItem> { $0.deleted == false }) private var lines: [PlanLineItem]
     @Query(filter: #Predicate<YearlyItem> { $0.deleted == false }) private var yearly: [YearlyItem]
     @Query(filter: #Predicate<ReminderItem> { $0.deleted == false }) private var reminders: [ReminderItem]
     @Query(filter: #Predicate<Movement> { $0.deleted == false }) private var movements: [Movement]
-    @AppStorage("space") private var space = ""
+    @Environment(\.harinaSpace) private var space
 
     var body: some View {
         let shared = Spaces.shared
         if Spaces.valid(space).isEmpty && !shared.isEmpty {
+            let mine = Aporte.lines(month, lines: lines, movements: movements)
             VStack(spacing: 12) {
                 ForEach(shared, id: \.id) { sp in
-                    Button { withAnimation(.snappy) { space = Spaces.local(sp.id) } } label: {
+                    let local = Spaces.local(sp.id)
+                    Button { open(local) } label: {
                         HStack(spacing: 12) {
                             IconTile(systemName: "person.2.fill", colors: [Color(hex: 0x22C58B), Color(hex: 0x0EA5A4)], size: 34)
                             VStack(alignment: .leading, spacing: 2) {
-                                Text(verbatim: Spaces.name(Spaces.local(sp.id))).font(.body.weight(.semibold))
-                                Text(verbatim: summary(Spaces.local(sp.id))).font(.caption).foregroundStyle(.secondary).monospacedDigit()
+                                Text(verbatim: Spaces.name(local)).font(.body.weight(.semibold))
+                                Text(verbatim: summary(local)).font(.caption).foregroundStyle(.secondary).monospacedDigit()
+                                ForEach(mine.filter { $0.space == sp.id }) { l in
+                                    Text("home.put \(Formatting.money(l.actual, l.currency)) \(Formatting.money(l.amount, l.currency))")
+                                        .font(.caption).foregroundStyle(.secondary).monospacedDigit()
+                                }
+                                Text(verbatim: Spaces.whoSees(local)).font(.caption2).foregroundStyle(.tertiary)
                             }
                             Spacer()
                             Image(systemName: "chevron.right").foregroundStyle(.tertiary)
@@ -136,7 +145,7 @@ struct HomeCard: View {
     }
 
     private func summary(_ sp: String) -> String {
-        let ym = MoneyTools.month(Date())
+        let ym = month
         let st = PlanTools.plan(lines.inSpace(sp).filter { $0.month == ym }.map(\.dto), yearly: yearly.inSpace(sp).map(\.dto),
                                 movements.inSpace(sp).map(\.dto), month: ym)
         var parts: [String] = []

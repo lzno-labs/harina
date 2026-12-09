@@ -3,7 +3,7 @@ import { applyI18n, loadLocale, region, t } from "./i18n.js";
 import { formatMoney, minorToInput, parseAmount } from "./money.js";
 import { createPasskey, getPasskey, supported } from "./webauthn.js";
 import qrcode from "./vendor/qrcode-generator-2.0.4.js";
-import { budgetStatus, calibrate, cardCycle, copyPlan, decide, detectRecurring, fixedId, liveStats, loanProjection, merchantKey, planStatus, potAccounts, potBalance, projectMonth, reminderStatus, trainCategoryModel, withChoices, yearlySetAside, yearlyStatus } from "./insights.js";
+import { aporteLines, budgetStatus, calibrate, cardCycle, chargedTo, contributions, copyPlan, decide, detectRecurring, fixedId, liveStats, loanProjection, merchantKey, planStatus, potAccounts, potBalance, projectMonth, reminderStatus, suggestSpace, trainCategoryModel, withChoices, yearlySetAside, yearlyStatus } from "./insights.js";
 
 const CURRENCIES = ["CRC", "USD"];
 const state = {
@@ -45,7 +45,9 @@ function h(tag, attrs = {}, ...children) {
 function setAttrs(el, attrs) {
   for (const [k, v] of Object.entries(attrs)) {
     if (v === undefined || v === null || v === false) continue;
-    if (k.startsWith("on")) el.addEventListener(k.slice(2), v);
+    // docs/design/one-view.md: a handler runs in the space it was drawn in, and a link opens there.
+    if (k.startsWith("on")) el.addEventListener(k.slice(2), inSpaceOf(v));
+    else if (k === "href") el.setAttribute(k, link(v));
     else if (k === "text") el.textContent = v;
     else if (k === "bg") el.style.background = v;
     else if (k === "pct") el.style.width = `${v}%`; // through the CSSOM: the CSP forbids style attributes
@@ -184,21 +186,22 @@ const liveTx = () => live(state.transactions);
 
 // ---------- decision model and recurring expenses (public/insights.js) ----------
 
-let insightsCache = null;
+let insightsBy = {};
 
-/** Model, calibration and recurring list, rebuilt only when the data changes. */
+/** Model, calibration and recurring list of the space in view, rebuilt only when the data changes. */
 function insights() {
-  if (insightsCache) return insightsCache;
+  if (insightsBy[state.space]) return insightsBy[state.space];
   const txs = [...state.transactions.values()];
   const active = new Set(live(state.categories).map((c) => c.id));
-  insightsCache = {
+  const out = {
     model: trainCategoryModel(txs, active),
     calibration: calibrate(txs, active),
     // With the person's answer: only "yes" counts as fixed (docs/design/fixed-charge-confirmation.md).
     recurring: withChoices(detectRecurring(txs, new Date()), [...state.fixed_choices.values()]),
     stats: liveStats(txs),
   };
-  return insightsCache;
+  insightsBy[state.space] = out;
+  return out;
 }
 
 /** The model's answer for a payment: band, best category and the categories ranked by probability. */
@@ -296,23 +299,62 @@ function txTile(tx) {
 
 // ---------- data sync ----------
 
-const SPACE_KEY = "harina.space";
+// docs/design/one-view.md: there is no selected space. Every row keeps its space; a screen draws a
+// space at a time with withSpace(), and the route `#/s/<space>/…` opens any page in one space.
 
-/** The views read the selected space only; `state.all` keeps every space. */
+const ENTITIES = Object.keys(state.all);
+const emptyMaps = () => Object.fromEntries(ENTITIES.map((e) => [e, new Map()]));
+let bySpace = {};
+
+const personalId = () => (state.spaces.find((sp) => sp.kind === "personal") ?? state.spaces[0])?.id ?? null;
+const sharedSpaces = () => state.spaces.filter((sp) => sp.kind === "shared");
+const spaceOf = (id) => state.spaces.find((sp) => sp.id === id);
+const meId = () => state.spaces.flatMap((sp) => sp.members ?? []).find((m) => m.me)?.id ?? null;
+/** Every live row of an entity in every space, or in one. */
+const allLive = (entity, spaceId = null) => [...state.all[entity].values()].filter((r) => !r.deleted && (!spaceId || r.space_id === spaceId));
+
+/** Rows per space; `state.<entity>` are the maps of the space in view. */
 function rebuild() {
-  if (!state.spaces.some((sp) => sp.id === state.space)) {
-    let saved = null;
-    try {
-      saved = localStorage.getItem(SPACE_KEY);
-    } catch {
-      saved = null;
-    }
-    state.space = (state.spaces.find((sp) => sp.id === saved) ?? state.spaces.find((sp) => sp.kind === "personal") ?? state.spaces[0])?.id ?? null;
+  bySpace = {};
+  for (const sp of state.spaces) bySpace[sp.id] = emptyMaps();
+  for (const e of ENTITIES) for (const r of state.all[e].values()) bySpace[r.space_id]?.[e].set(r.id, r);
+  insightsBy = {};
+  useSpace(bySpace[state.space] ? state.space : personalId(), true);
+}
+
+/** Puts a space in view: the views read `state.<entity>` and save new rows there. */
+function useSpace(id, force = false) {
+  if (!force && id === state.space) return;
+  state.space = id;
+  const maps = bySpace[id] ?? emptyMaps();
+  for (const e of ENTITIES) state[e] = maps[e];
+}
+
+/** Draws something in a space, then puts back the space that was in view. */
+function withSpace(id, fn) {
+  const prev = state.space;
+  useSpace(id);
+  try {
+    return fn();
+  } finally {
+    useSpace(prev);
   }
-  for (const entity of Object.keys(state.all)) {
-    state[entity] = new Map([...state.all[entity].values()].filter((r) => r.space_id === state.space).map((r) => [r.id, r]));
-  }
-  insightsCache = null;
+}
+
+/** A handler that runs in the space its element was drawn in. */
+function inSpaceOf(fn) {
+  const sp = state.space;
+  return (e) => {
+    useSpace(sp);
+    return fn(e);
+  };
+}
+
+/** A link drawn in a shared space opens there: `#/plan/sobres` becomes `#/s/<id>/plan/sobres`. */
+function link(href) {
+  if (typeof href !== "string" || !href.startsWith("#/") || !state.space || state.space === personalId()) return href;
+  if (href.startsWith("#/s/") || href.startsWith("#/unirme") || /^#\/ajustes(\/(cuenta|espacios|iphones|conexiones|datos))?$/.test(href)) return href;
+  return `#/s/${state.space}${href.slice(1)}`;
 }
 
 function applyRecords(records, spaces) {
@@ -320,7 +362,7 @@ function applyRecords(records, spaces) {
     state.spaces = spaces;
     // A space the person left or that was deleted disappears with its rows.
     const ids = new Set(spaces.map((sp) => sp.id));
-    for (const entity of Object.keys(state.all)) for (const [k, r] of state.all[entity]) if (!ids.has(r.space_id)) state.all[entity].delete(k);
+    for (const entity of ENTITIES) for (const [k, r] of state.all[entity]) if (!ids.has(r.space_id)) state.all[entity].delete(k);
   }
   for (const [entity, rows] of Object.entries(records)) for (const r of rows) state.all[entity]?.set(`${r.space_id}:${r.id}`, r);
   rebuild();
@@ -328,7 +370,7 @@ function applyRecords(records, spaces) {
 
 async function loadAll() {
   let since = 0;
-  for (const entity of Object.keys(state.all)) state.all[entity].clear();
+  for (const entity of ENTITIES) state.all[entity].clear();
   for (;;) {
     const r = await api(`/api/sync?since=${since}`);
     applyRecords(r.records, r.spaces);
@@ -337,58 +379,87 @@ async function loadAll() {
   }
 }
 
-/** Saves a row in its space, or in the selected space when it is new. */
+/** Saves a row in its space, or in the space in view when it is new. */
 async function save(entity, record) {
   const r = await api("/api/sync", { method: "POST", body: { changes: { [entity]: [{ space_id: state.space, ...record, updated_at: Date.now() }] } } });
   applyRecords(r.records);
 }
 
-/** Moves a movement or an account to another space: a tombstone here, the same row there. */
+/**
+ * Moves a movement or an account to another space: a tombstone here, the same row there. A
+ * movement keeps its category (the same one there, or a copy) and its card (docs/adr/0009-money-across-spaces.md).
+ */
 async function moveTo(entity, record, spaceId) {
   const now = Date.now();
   const target = { ...record, space_id: spaceId, updated_at: now, deleted: false };
+  const changes = { [entity]: [{ ...record, deleted: true, updated_at: now }, target] };
   if (entity === "transactions") {
-    const keep = record.category_id && state.all.categories.get(`${spaceId}:${record.category_id}`);
-    if (!keep || keep.deleted) target.category_id = null;
-    const acc = record.account_id && state.all.accounts.get(`${spaceId}:${record.account_id}`);
-    if (!acc || acc.deleted) target.account_id = null;
+    const cat = record.category_id ? state.all.categories.get(`${record.space_id}:${record.category_id}`) : null;
+    target.category_id = null;
+    if (cat && !cat.deleted) {
+      const there = allLive("categories", spaceId);
+      const same = there.find((c) => c.id === cat.id) ?? there.find((c) => merchantKey(categoryName(c)) === merchantKey(categoryName(cat)));
+      if (same) target.category_id = same.id;
+      else {
+        const { seq: _s, created_by: _b, ...copy } = cat;
+        changes.categories = [{ ...copy, space_id: spaceId, updated_at: now, deleted: false }];
+        target.category_id = cat.id;
+      }
+    }
+    // The card stays, pointing to the space it belongs to.
+    const from = record.account_space_id || record.space_id;
+    const acc = record.account_id ? state.all.accounts.get(`${from}:${record.account_id}`) : null;
+    if (acc && !acc.deleted) target.account_space_id = from === spaceId ? null : from;
+    else Object.assign(target, { account_id: null, account_space_id: null });
   }
-  const r = await api("/api/sync", { method: "POST", body: { changes: { [entity]: [{ ...record, deleted: true, updated_at: now }, target] } } });
+  const r = await api("/api/sync", { method: "POST", body: { changes } });
   applyRecords(r.records);
 }
 
-function selectSpace(id) {
-  state.space = id;
-  try {
-    localStorage.setItem(SPACE_KEY, id);
-  } catch {
-    // Per-browser convenience only.
-  }
-  rebuild();
-  router();
+const spaceName = (sp) => (sp?.kind === "personal" ? t("spaces.personal") : (sp?.name ?? ""));
+const currentSpace = () => spaceOf(state.space);
+const multi = () => state.spaces.length > 1;
+
+/** Who else sees a space: «Lo ve Ana», or «Solo tú» (docs/design/one-view.md). */
+function whoSees(sp) {
+  const others = (sp?.members ?? []).filter((m) => !m.me).map((m) => m.name ?? t("spaces.someone"));
+  return others.length ? t("spaces.seenBy", { names: new Intl.ListFormat(region, { type: "conjunction" }).format(others) }) : t("spaces.onlyYou");
 }
 
-const spaceName = (sp) => (sp?.kind === "personal" ? t("spaces.personal") : (sp?.name ?? ""));
-const currentSpace = () => state.spaces.find((sp) => sp.id === state.space);
-
-/** Chips to switch space, shown only when the person has more than one. */
-function spaceSwitcher() {
-  if (state.spaces.length < 2) return null;
-  return h(
-    "div",
-    { class: "chips spaces-switch", role: "group", "aria-label": t("spaces.title") },
-    state.spaces.map((sp) =>
-      h("button", { class: "chip", "aria-pressed": String(sp.id === state.space), onclick: () => selectSpace(sp.id) }, sp.kind === "shared" ? icon("users") : null, spaceName(sp)),
-    ),
-  );
+/** The tag of a shared row in a merged list: «Casa». Nothing for the personal space. */
+function spaceTag(spaceId) {
+  const sp = spaceOf(spaceId);
+  return multi() && sp?.kind === "shared" ? h("span", { class: "space-tag" }, icon("users"), spaceName(sp)) : null;
 }
 
 /** "Ana" under a movement of a shared space when someone else added it. */
 function addedBy(tx) {
-  const sp = currentSpace();
+  const sp = spaceOf(tx.space_id);
   if (sp?.kind !== "shared" || !tx.created_by) return null;
   const m = sp.members.find((x) => x.id === tx.created_by);
   return m && !m.me ? (m.name ?? t("spaces.someone")) : null;
+}
+
+/** The account a movement was paid with: its own, or «Tarjeta de Ana» when it is someone else's. */
+function accountLabel(tx) {
+  if (!tx.account_id) return null;
+  const from = tx.account_space_id || tx.space_id;
+  const acc = state.all.accounts.get(`${from}:${tx.account_id}`);
+  if (acc && !acc.deleted) return acc.name;
+  const owner = spaceOf(tx.space_id)?.members?.find((m) => m.personal === tx.account_space_id);
+  return owner ? t("spaces.cardOf", { name: owner.name ?? t("spaces.someone") }) : null;
+}
+
+/** The derived «Aporte a Casa» lines of the personal plan (docs/adr/0009-money-across-spaces.md). */
+function aporteFor(month) {
+  if (currentSpace()?.kind !== "personal") return [];
+  const spaces = sharedSpaces().map((sp) => ({ ...sp, lines: allLive("plan_lines", sp.id), txs: allLive("transactions", sp.id) }));
+  return aporteLines(spaces, meId(), month).map((l) => ({ ...l, name: t("plan.shareName", { name: l.name }) }));
+}
+
+/** The space's plan for a month; the personal one includes the aporte lines. */
+function planOf(month, lines = live(state.plan_lines), yearly = live(state.yearly_expenses)) {
+  return planStatus(lines, yearly, liveTx(), month, new Date(), aporteFor(month));
 }
 
 // ---------- shell ----------
@@ -402,7 +473,7 @@ const NAV = [
 ];
 
 function shell() {
-  const pending = liveTx().filter(needsReview).length;
+  const pending = allLive("transactions").filter(needsReview).length;
   const badge = (href) => (href === "#/movimientos" && pending ? h("span", { class: "dot num", text: String(pending) }) : null);
   const side = h(
     "nav",
@@ -425,7 +496,7 @@ function shell() {
 }
 
 function markNav() {
-  const hash = location.hash || "#/";
+  const { hash } = route();
   // docs/design/ux-journeys.md, phase 2: the review queue belongs to Movements, the money tools to Plan.
   const base = hash.startsWith("#/editar") || hash === "#/revisar"
     ? "#/movimientos"
@@ -441,11 +512,22 @@ function markNav() {
 }
 
 function render(...content) {
-  const hash = location.hash || "#/";
-  const spaceless = hash.startsWith("#/ajustes") && !/^#\/ajustes\/(categorias|tarjetas|automatica)$/.test(hash);
-  main.replaceChildren(h("div", { class: "fade-in" }, spaceless ? null : spaceSwitcher(), ...content));
+  main.replaceChildren(h("div", { class: "fade-in" }, spaceBar(), ...content));
   markNav();
   window.scrollTo(0, 0);
+}
+
+/** Inside one shared space (`#/s/<id>/…`): its name, who sees it, and the way back. */
+function spaceBar() {
+  const sp = state.only ? spaceOf(state.only) : null;
+  if (!sp) return null;
+  const page = route().hash;
+  const back = ["#/movimientos", "#/plan", "#/pagos"].includes(page) ? page : "#/";
+  return h("div", { class: "space-bar" },
+    // The same page with every space; a button, since links drawn here open in this space.
+    h("button", { type: "button", class: "link-btn", onclick: () => (location.hash = back) }, icon("left"), t(back === "#/" ? "spaces.backToMonth" : "spaces.backToAll")),
+    h("span", { class: "space-tag" }, icon("users"), spaceName(sp)),
+    h("small", { class: "muted", text: whoSees(sp) }));
 }
 
 // ---------- auth screens ----------
@@ -670,8 +752,7 @@ function viewMonth() {
   // «How am I doing?» (docs/design/ux-journeys.md): one sentence, what was spent against the plan,
   // and the one close number the plan page and the assistant also show.
   const projection = isThis ? projectMonth(liveTx(), insights().recurring.filter((r) => r.choice !== "no"), cur, now) : null;
-  const plan = planStatus(live(state.plan_lines).filter((l) => l.month === state.month), live(state.yearly_expenses), liveTx(), state.month)
-    .byCurrency.find((c) => c.currency === cur);
+  const plan = planOf(state.month).byCurrency.find((c) => c.currency === cur);
   const planned = plan && plan.level !== "none";
   const past = state.month < monthOf(now);
   const headline = planned
@@ -681,7 +762,7 @@ function viewMonth() {
   const ratio = planned && plan.plannedExpense ? spent / plan.plannedExpense : 0;
   const hero = h(
     "section",
-    { class: `card hero${planned ? " tappable" : ""}`, ...(planned ? openOnClick(() => (location.hash = "#/plan")) : {}) },
+    { class: `card hero${planned ? " tappable" : ""}`, ...(planned ? openOnClick(() => (location.hash = link("#/plan"))) : {}) },
     h("div", { class: "label" }, h("span", { text: t("month.spentIn", { month: fmtMonthName(state.month) }) }), curToggle),
     headline ? h("p", { class: `headline ${plan.level}`, text: headline }) : null,
     h("div", { class: "big num", text: money(spent, cur) }),
@@ -750,7 +831,7 @@ function viewMonth() {
     h(
       "div",
       { class: "page-head" },
-      h("div", {}, h("p", { class: "eyebrow", text: greeting() }), h("h1", { text: t("month.title") })),
+      h("div", {}, h("p", { class: "eyebrow", text: greeting() }), h("h1", { text: t(state.only ? "month.titleSpace" : multi() ? "month.titleYours" : "month.title", { name: spaceName(currentSpace()) }) })),
       h(
         "div",
         { class: "month-switch" },
@@ -761,7 +842,7 @@ function viewMonth() {
     ),
     // The order follows the questions (docs/design/ux-journeys.md): how am I doing, what do I have to
     // do, where does the money go; the rest only when it has something to say.
-    h("div", { class: "grid dash" }, tabsNotice(), startCard(), closeCard(), nudgeCard(cur), h("div", { class: "grid" }, hero, todayCard(), homeCard(), budgetsCard(cur), chart), h("div", { class: "grid" }, catCard, potsCard(), debtsCard()), recentCard),
+    h("div", { class: "grid dash" }, state.only ? null : tabsNotice(), state.only ? null : startCard(), closeCard(), nudgeCard(cur), h("div", { class: "grid" }, hero, todayCard(), homeCard(), budgetsCard(cur), chart), h("div", { class: "grid" }, catCard, potsCard(), debtsCard()), recentCard),
   );
 }
 
@@ -1011,7 +1092,7 @@ function closeCard() {
   if (dismissed(key)) return null;
   const all = live(state.plan_lines);
   const prevLines = all.filter((l) => l.month === prev);
-  const st = planStatus(prevLines, live(state.yearly_expenses), liveTx(), prev);
+  const st = planOf(prev, prevLines);
   const rows = st.byCurrency.filter((c) => c.level !== "none");
   if (!rows.length) return null;
   const over = prevLines.filter((l) => st.lineStatus[l.id]?.level === "over").sort((x, y) => st.lineStatus[x.id].left - st.lineStatus[y.id].left).slice(0, 3);
@@ -1044,23 +1125,28 @@ function closeCard() {
     planned ? null : h("small", { class: "muted", text: t("close.copyHint") }));
 }
 
-/** Phase 3: from a personal space, one line per shared space: its plan and what is due there this week. */
+/**
+ * docs/design/one-view.md: under «Tu mes», one block per shared space: its plan's close, what is due
+ * there this week, and what the person put in against their aporte. It opens that space.
+ */
 function homeCard() {
-  if (currentSpace()?.kind !== "personal") return null;
-  const shared = state.spaces.filter((sp) => sp.kind === "shared");
+  if (currentSpace()?.kind !== "personal" || state.only) return null;
+  const shared = sharedSpaces();
   if (!shared.length) return null;
-  const ym = monthOf(new Date());
+  const ym = state.month;
+  const mine = aporteFor(ym);
   return h("section", { class: "card home-line" },
     shared.map((sp) => {
-      const of = (entity) => [...state.all[entity].values()].filter((r) => r.space_id === sp.id && !r.deleted);
-      const st = planStatus(of("plan_lines").filter((l) => l.month === ym), of("yearly_expenses"), of("transactions"), ym);
-      const c = st.byCurrency.find((x) => x.level !== "none");
-      const due = of("reminders").filter((r) => { const x = reminderStatus(r); return x.status !== "paid" && x.days <= 7; }).length
-        + of("yearly_expenses").filter((y) => { const x = yearlyStatus(y); return x.status !== "paid" && x.days <= 7; }).length;
-      const text = [c ? t(`home.level.${c.level}`, { amount: money(c.estimatedClose, c.currency) }) : null, due ? t("home.due", { count: due }) : null].filter(Boolean).join(" · ") || t("home.nothing");
-      return h("button", { type: "button", class: "row row-btn", onclick: () => selectSpace(sp.id) },
+      const { c, due } = withSpace(sp.id, () => ({
+        c: planOf(ym).byCurrency.find((x) => x.level !== "none"),
+        due: live(state.reminders).filter((r) => { const x = reminderStatus(r); return x.status !== "paid" && x.days <= 7; }).length
+          + live(state.yearly_expenses).filter((y) => { const x = yearlyStatus(y); return x.status !== "paid" && x.days <= 7; }).length,
+      }));
+      const put = mine.filter((l) => l.space_id === sp.id).map((l) => t("home.put", { paid: money(l.actual, l.currency), planned: money(l.amount_minor, l.currency) }));
+      const text = [c ? t(`home.level.${c.level}`, { amount: money(c.estimatedClose, c.currency) }) : null, due ? t("home.due", { count: due }) : null, ...put].filter(Boolean).join(" · ") || t("home.nothing");
+      return h("button", { type: "button", class: "row row-btn", onclick: () => (location.hash = `#/s/${sp.id}/`) },
         h("span", { class: "tile sm", bg: "linear-gradient(135deg, #22c58b, #0ea5a4)" }, icon("users")),
-        h("div", { class: "grow" }, h("b", { text: spaceName(sp) }), h("span", { class: "num", text })),
+        h("div", { class: "grow" }, h("b", { text: spaceName(sp) }), h("span", { class: "num", text }), h("small", { class: "muted", text: whoSees(sp) })),
         h("span", { class: "go" }, icon("right")));
     }));
 }
@@ -1123,7 +1209,8 @@ function potAccountFor(p, chosen) {
  * reminders, cards, yearly expenses and fixed charges, each with its days to go and its row.
  */
 function payments() {
-  const txs = liveTx();
+  // A card's cycle counts its charges in every space (docs/adr/0009-money-across-spaces.md).
+  const txs = chargedTo(state.space, allLive("transactions"));
   const reminders = live(state.reminders).map((r) => {
     const st = reminderStatus(r);
     return { days: st.days, paid: st.status === "paid", amount: r.amount_minor ? { [r.currency ?? "CRC"]: r.amount_minor } : null, el: reminderRow(r, st) };
@@ -1145,10 +1232,23 @@ function payments() {
   return [...reminders, ...cards, ...yearly, ...fixed].sort((a, b) => a.days - b.days);
 }
 
+/**
+ * docs/design/one-view.md: the payments of every space (or of the one in view), each drawn in its
+ * space; a shared one carries its tag.
+ */
+function paymentsAll() {
+  const ids = state.only ? [state.only] : state.spaces.map((sp) => sp.id);
+  return ids.flatMap((id) => withSpace(id, () => payments().map((p) => {
+    const tag = spaceTag(id);
+    if (tag) p.el.querySelector(".grow")?.prepend(tag);
+    return { ...p, space: id };
+  }))).sort((a, b) => a.days - b.days);
+}
+
 /** «Para hoy» in the summary: up to three things to do, each one tap away (docs/design/ux-journeys.md). */
 function todayCard() {
-  const pending = liveTx().filter(needsReview);
-  const due = payments().filter((p) => !p.paid && !p.auto && p.days <= 3);
+  const pending = allLive("transactions", state.only).filter(needsReview);
+  const due = paymentsAll().filter((p) => !p.paid && !p.auto && p.days <= 3);
   const items = [
     pending.length
       ? h("a", { class: "inbox", href: "#/revisar" },
@@ -1169,10 +1269,11 @@ function todayCard() {
 
 /** #/pagos: what is coming, from soonest; amounts due this week per currency on top. */
 function viewPayments() {
-  const all = payments();
+  const all = paymentsAll();
   const open = all.filter((p) => !p.paid);
   const week = {};
-  for (const p of open.filter((x) => x.days <= 7)) for (const [c, v] of Object.entries(p.amount ?? {})) week[c] = (week[c] ?? 0) + v;
+  // Never one total across spaces: the week's amount is the space in view's.
+  for (const p of open.filter((x) => x.days <= 7 && x.space === state.space)) for (const [c, v] of Object.entries(p.amount ?? {})) week[c] = (week[c] ?? 0) + v;
   const group = (title, list) => (list.length ? [h("p", { class: "group-title", text: title }), h("div", { class: "group" }, list.map((p) => p.el))] : []);
   render(
     h("div", { class: "page-head" }, h("div", {}, h("p", { class: "eyebrow", text: t("payments.subtitle") }), h("h1", { text: t("payments.title") }))),
@@ -1206,7 +1307,8 @@ function payReminder(r) {
   guarded(async () => {
     await save("reminders", { ...r, paid_month: monthOf(new Date()) });
     state.prefill = { merchant: r.name, amount_minor: r.amount_minor ?? null, currency: r.currency ?? undefined, category_id: r.category_id ?? null, account_id: r.account_id ?? null };
-    location.hash = "#/nuevo";
+    // The payment goes to the space of what was paid.
+    location.hash = link("#/nuevo");
   });
 }
 
@@ -1250,13 +1352,17 @@ function viewFixed() {
 
 // ---------- movements ----------
 
+/** A movement row, drawn in its own space: its links and names are that space's. */
 function txRow(tx) {
+  return withSpace(tx.space_id, () => txRowIn(tx));
+}
+
+function txRowIn(tx) {
   const c = state.categories.get(tx.category_id);
-  const acc = state.accounts.get(tx.account_id);
   const pot = tx.pot_id ? state.pots.get(tx.pot_id) : null;
   // Income needs no category, so it does not say «Sin categoría».
   const first = tx.kind === "saving" ? t("pots.toPot", { name: pot?.name ?? "" }) : tx.kind === "withdrawal" ? t("pots.fromPot", { name: pot?.name ?? "" }) : tx.kind === "income" && !c ? t("form.income") : categoryName(c);
-  const sub = [first, tx.kind === "expense" && pot ? t("pots.paidWith", { name: pot.name }) : null, acc && !acc.deleted ? acc.name : null, addedBy(tx)].filter(Boolean).join(" · ");
+  const sub = [first, tx.kind === "expense" && pot ? t("pots.paidWith", { name: pot.name }) : null, accountLabel(tx), tx.account_space_id ? null : addedBy(tx)].filter(Boolean).join(" · ");
   const amount = tx.needs_review && tx.raw_amount && !tx.amount_minor
     ? h("div", { class: "amt" }, h("small", { text: t("review.fixAmount") }), tx.raw_amount)
     : h("div", { class: `amt num ${tx.kind === "income" ? "in" : ""}`, text: `${tx.kind === "income" ? "+" : ""}${money(tx.amount_minor, tx.currency)}` });
@@ -1265,12 +1371,14 @@ function txRow(tx) {
     { class: "tx", href: `#/editar/${tx.id}` },
     txTile(tx),
     h("div", { class: "who" }, h("b", { text: tx.merchant || tx.note || (tx.kind === "saving" || tx.kind === "withdrawal" ? t(`pots.${tx.kind}`) : categoryName(c)) }),
-      h("span", {}, tx.source === "apple_pay" ? icon("zap") : null, tx.category_auto === 1 ? h("i", { class: "auto", title: t("auto.mark"), "aria-label": t("auto.mark") }, icon("spark")) : null, sub)),
+      h("span", {}, spaceTag(tx.space_id), tx.source === "apple_pay" ? icon("zap") : null, tx.category_auto === 1 ? h("i", { class: "auto", title: t("auto.mark"), "aria-label": t("auto.mark") }, icon("spark")) : null, sub)),
     amount,
   );
 }
 
+/** Movements by day. A day's total only when every row is of one space: spaces are never added up. */
 function txGroups(txs) {
+  const oneSpace = new Set(txs.map((tx) => tx.space_id)).size <= 1;
   const groups = new Map();
   for (const tx of txs) {
     const k = dateInputValue(tx.occurred_at);
@@ -1283,7 +1391,7 @@ function txGroups(txs) {
     return h(
       "div",
       {},
-      h("div", { class: "day" }, h("span", { text: dayLabel(list[0].occurred_at) }), h("span", { class: "num", text: Object.entries(totals).map(([c, v]) => money(v, c)).join(" · ") })),
+      h("div", { class: "day" }, h("span", { text: dayLabel(list[0].occurred_at) }), oneSpace ? h("span", { class: "num", text: Object.entries(totals).map(([c, v]) => money(v, c)).join(" · ") }) : null),
       list.map(txRow),
     );
   });
@@ -1298,11 +1406,15 @@ function viewMovements() {
     ["review", "movements.review"],
   ];
   const listBox = h("div");
+  // docs/design/one-view.md: every space in one list, with «Todo», «Personal», «Casa» chips; the search looks in all.
+  if (state.spaceFilter && !spaceOf(state.spaceFilter)) state.spaceFilter = null;
+  const from = () => state.only ?? state.spaceFilter;
+  const catOf = (tx) => state.all.categories.get(`${tx.space_id}:${tx.category_id}`);
   const draw = () => {
     const q = merchantKey(state.query);
-    const txs = liveTx()
+    const txs = allLive("transactions", from())
       .filter((tx) => state.filter === "all" || (state.filter === "review" ? needsReview(tx) : tx.kind === state.filter || tx.source === state.filter))
-      .filter((tx) => !q || merchantKey(`${tx.merchant ?? ""} ${tx.note ?? ""} ${categoryName(state.categories.get(tx.category_id))}`).includes(q))
+      .filter((tx) => !q || merchantKey(`${tx.merchant ?? ""} ${tx.note ?? ""} ${categoryName(catOf(tx))}`).includes(q))
       .sort((a, b) => b.occurred_at.localeCompare(a.occurred_at));
     listBox.replaceChildren(
       txs.length
@@ -1333,24 +1445,59 @@ function viewMovements() {
       }),
     ),
   );
+  const spaceChips = multi() && !state.only
+    ? h("div", { class: "chips spaces-switch", role: "group", "aria-label": t("spaces.title") },
+        [null, ...state.spaces.map((sp) => sp.id)].map((id) =>
+          h("button", {
+            class: "chip",
+            "aria-pressed": String((state.spaceFilter ?? null) === id),
+            onclick: (e) => {
+              state.spaceFilter = id;
+              for (const b of e.currentTarget.parentNode.children) b.setAttribute("aria-pressed", String(b === e.currentTarget));
+              draw();
+            },
+          }, id && spaceOf(id).kind === "shared" ? icon("users") : null, id ? spaceName(spaceOf(id)) : t("spaces.all"))))
+    : null;
   draw();
-  const pending = liveTx().filter(needsReview).length;
+  const pending = allLive("transactions", state.only).filter(needsReview).length;
   const inbox = pending
     ? h("a", { class: "inbox", href: "#/revisar" },
         h("span", { class: "tile" }, icon("inbox")),
         h("div", {}, h("b", { text: t("month.reviewTitle", { count: pending }) }), h("span", { text: t("month.reviewSub") })),
         h("span", { class: "go" }, icon("right")))
     : null;
-  render(h("div", { class: "page-head" }, h("h1", { text: t("movements.title") })), inbox, h("label", { class: "search" }, icon("search"), search), chips, listBox);
+  render(h("div", { class: "page-head" }, h("h1", { text: t("movements.title") })), inbox, h("label", { class: "search" }, icon("search"), search), spaceChips, chips, listBox);
 }
 
 // ---------- composer ----------
 
+/**
+ * A new movement goes to «Personal» or a shared space (docs/design/one-view.md): the space where its
+ * merchant went last time, until the person picks one. The form is drawn in that space.
+ */
 function viewForm(existing) {
+  if (existing || !multi() || state.only) return viewFormIn(existing);
+  const pre = state.prefill ?? {};
+  const target = state.formSpace ?? suggestSpace(allLive("transactions"), pre.merchant) ?? state.space;
+  return withSpace(spaceOf(target) ? target : state.space, () => viewFormIn(null));
+}
+
+/** Who sees what is saved here, and the first time something goes into a shared space, a reminder. */
+function sharedOnce(spaceId) {
+  const sp = spaceOf(spaceId);
+  const key = `harina.shared.${spaceId}`;
+  if (sp?.kind !== "shared" || dismissed(key)) return true;
+  const ok = confirm(t("spaces.firstShared", { who: whoSees(sp), name: spaceName(sp) }));
+  if (ok) dismiss(key);
+  return ok;
+}
+
+function viewFormIn(existing) {
   const pre = existing ? null : state.prefill;
   state.prefill = null;
-  const tx = existing ?? { id: crypto.randomUUID(), kind: "expense", currency: state.currency || "CRC", source: "manual", occurred_at: new Date().toISOString(), ...(pre ?? {}) };
-  const st = { kind: tx.kind, currency: tx.currency, category: tx.category_id ?? null, account: tx.account_id ?? null, pot: tx.pot_id ?? null, potAccount: tx.pot_account_id ?? null };
+  const { amountText: _typed, ...given } = pre ?? {};
+  const tx = existing ?? { id: crypto.randomUUID(), kind: "expense", currency: state.currency || "CRC", source: "manual", occurred_at: new Date().toISOString(), ...given };
+  const st = { kind: tx.kind, currency: tx.currency, category: tx.category_id ?? null, account: tx.account_id ?? null, accountSpace: tx.account_space_id || state.space, pot: tx.pot_id ?? null, potAccount: tx.pot_account_id ?? null };
   // With a pot in several accounts, which of them the money comes from (docs/design/pot-accounts.md).
   const potAccountField = h("label", { class: "field", hidden: true });
   const syncPotAccount = () => {
@@ -1369,7 +1516,7 @@ function viewForm(existing) {
     inputmode: "decimal",
     autocomplete: "off",
     placeholder: t("form.amountPlaceholder"),
-    value: (existing && !(tx.needs_review && !tx.amount_minor)) || (pre && tx.amount_minor) ? minorToInput(tx.amount_minor, tx.currency, region) : "",
+    value: pre?.amountText ?? ((existing && !(tx.needs_review && !tx.amount_minor)) || (pre && tx.amount_minor) ? minorToInput(tx.amount_minor, tx.currency, region) : ""),
     "aria-label": t("form.amount"),
   });
   const curBtn = h("button", {
@@ -1441,25 +1588,53 @@ function viewForm(existing) {
   merchant.addEventListener("input", drawCats);
   drawCats();
 
-  const accounts = live(state.accounts);
-  const accChips = accounts.length
+  // Personal or a shared space, for a new movement (docs/design/one-view.md). Switching redraws the
+  // form in the other space with what was typed; the space a merchant went to last time is the default.
+  const redrawIn = (id, picked) => {
+    state.prefill = { ...(pre ?? {}), kind: st.kind, currency: st.currency, merchant: merchant.value, note: note.value, occurred_at: tx.occurred_at, amountText: amount.value };
+    if (picked) state.formSpace = id;
+    viewForm();
+  };
+  const spaceSeg = !existing && multi() && !state.only
+    ? h("div", { class: "field" },
+        h("div", { class: "seg spaces", role: "group", "aria-label": t("spaces.where") },
+          state.spaces.map((sp) => h("button", { type: "button", "aria-pressed": String(sp.id === state.space), onclick: () => sp.id !== state.space && redrawIn(sp.id, true) },
+            sp.kind === "shared" ? icon("users") : null, spaceName(sp)))),
+        h("small", { class: "muted", text: whoSees(currentSpace()) }))
+    : null;
+  if (spaceSeg) {
+    merchant.addEventListener("change", () => {
+      const guess = suggestSpace(allLive("transactions"), merchant.value);
+      if (!state.formSpace && guess && guess !== state.space && spaceOf(guess)) redrawIn(guess, false);
+    });
+  }
+
+  // In a shared space the person's own cards are offered too (docs/adr/0009-money-across-spaces.md).
+  const own = currentSpace()?.kind === "shared" ? allLive("accounts", personalId()).map((a) => ({ a, space: personalId(), own: true })) : [];
+  const accounts = [...live(state.accounts).map((a) => ({ a, space: state.space, own: false })), ...own];
+  const foreign = st.account && !accounts.some((x) => x.a.id === st.account && x.space === st.accountSpace) ? accountLabel(tx) : null;
+  const accChips = accounts.length || foreign
     ? h(
         "div",
         { class: "chips", role: "group", "aria-label": t("form.account") },
-        accounts.map((a) =>
+        foreign ? h("button", { type: "button", class: "chip", "aria-pressed": "true", disabled: true }, icon("card"), foreign) : null,
+        accounts.map(({ a, space, own: mine }) =>
           h(
             "button",
             {
               type: "button",
               class: "chip",
-              "aria-pressed": String(st.account === a.id),
+              title: mine ? t("form.yourCardHint") : null,
+              "aria-pressed": String(st.account === a.id && st.accountSpace === space),
               onclick: (e) => {
-                st.account = st.account === a.id ? null : a.id;
-                for (const b of e.currentTarget.parentNode.children) b.setAttribute("aria-pressed", String(b === e.currentTarget && st.account === a.id));
+                const on = !(st.account === a.id && st.accountSpace === space);
+                st.account = on ? a.id : null;
+                st.accountSpace = on ? space : state.space;
+                for (const b of e.currentTarget.parentNode.children) b.setAttribute("aria-pressed", String(b === e.currentTarget && on));
               },
             },
             icon("card"),
-            a.name,
+            mine ? t("form.yourCard", { name: a.name }) : a.name,
           ),
         ),
       )
@@ -1481,7 +1656,9 @@ function viewForm(existing) {
         const day = date.value.split("-").map(Number);
         const old = new Date(tx.occurred_at);
         const when = new Date(day[0], day[1] - 1, day[2], old.getHours(), old.getMinutes());
+        if (!existing && !sharedOnce(state.space)) return;
         guarded(async () => {
+          state.formSpace = null;
           await save("transactions", {
             ...tx,
             kind: st.kind,
@@ -1490,6 +1667,7 @@ function viewForm(existing) {
             category_id: st.category,
             category_auto: !existing && st.auto && st.category ? 1 : categoryAutoAfter(tx, st.category),
             account_id: st.account,
+            account_space_id: st.account && st.accountSpace !== state.space ? st.accountSpace : null,
             pot_id: st.kind === "expense" || st.kind === "saving" || st.kind === "withdrawal" ? st.pot : null,
             pot_account_id: (st.kind === "expense" || st.kind === "saving" || st.kind === "withdrawal") && st.pot && state.pots.get(st.pot) ? potAccountFor(state.pots.get(st.pot), st.potAccount) : null,
             merchant: merchant.value,
@@ -1506,6 +1684,7 @@ function viewForm(existing) {
       },
     },
     h("section", { class: "card" },
+      spaceSeg,
       h("div", { class: "seg", role: "group", "aria-label": t("form.kind") }, kindBtns),
       h("div", { class: "amount-box" }, curBtn, amount, tx.raw_amount ? h("p", { class: "eyebrow", text: t("review.rawAmount", { raw: tx.raw_amount }) }) : null),
       h("label", { class: "field" }, h("span", { text: t("form.merchant") }), merchant),
@@ -1543,6 +1722,7 @@ function viewForm(existing) {
                 class: "input",
                 onchange: (e) =>
                   e.target.value &&
+                  (sharedOnce(e.target.value) || ((e.target.value = ""), false)) &&
                   guarded(async () => {
                     await moveTo("transactions", tx, e.target.value);
                     toast(t("spaces.moved", { name: spaceName(state.spaces.find((sp) => sp.id === e.target.value)) }));
@@ -1563,11 +1743,13 @@ function viewForm(existing) {
 // ---------- review ----------
 
 function viewReview() {
-  const txs = liveTx()
+  const txs = allLive("transactions", state.only)
     .filter(needsReview)
     .sort((a, b) => b.occurred_at.localeCompare(a.occurred_at));
-  const cats = live(state.categories).sort((a, b) => categoryName(a).localeCompare(categoryName(b), region));
-  const card = (tx) => {
+  // Each movement is drawn in its space, with that space's categories.
+  const card = (tx) => withSpace(tx.space_id, () => cardIn(tx));
+  const cardIn = (tx) => {
+    const cats = live(state.categories).sort((a, b) => categoryName(a).localeCompare(categoryName(b), region));
     const d = categoryDecision(tx);
     const sug = !tx.needs_review ? d.best : null;
     // Most likely first (the model's ranking), then the rest alphabetically.
@@ -1579,7 +1761,7 @@ function viewReview() {
         "a",
         { class: "top", href: `#/editar/${tx.id}` },
         txTile(tx),
-        h("div", {}, h("b", { text: tx.merchant || t("categories.uncategorized") }), h("span", { text: [dayLabel(tx.occurred_at), tx.card].filter(Boolean).join(" · ") })),
+        h("div", {}, h("b", { text: tx.merchant || t("categories.uncategorized") }), h("span", {}, spaceTag(tx.space_id), [dayLabel(tx.occurred_at), tx.card].filter(Boolean).join(" · "))),
         tx.needs_review
           ? h("div", { class: "amt", text: tx.raw_amount || "?" })
           : h("div", { class: "amt num", text: money(tx.amount_minor, tx.currency) }),
@@ -1618,7 +1800,7 @@ function viewReview() {
 }
 
 function refreshBadge() {
-  const n = liveTx().filter(needsReview).length;
+  const n = allLive("transactions").filter(needsReview).length;
   for (const a of document.querySelectorAll('.side a[href="#/movimientos"], .tabbar a[href="#/movimientos"]')) {
     a.querySelector(".dot")?.remove();
     if (n) a.append(h("span", { class: "dot num", text: String(n) }));
@@ -1917,7 +2099,7 @@ function spacesGroup(onchange) {
       h("form", { class: "row inline-form", onsubmit: (e) => (e.preventDefault(), guarded(async () => {
         const r = await api("/api/spaces", { method: "POST", body: { name: newSpace.value } });
         await loadAll();
-        selectSpace(r.id);
+        location.hash = `#/s/${r.id}/`;
       })) }, newSpace, h("button", { class: "btn" }, icon("plus"), t("spaces.create"))),
       h("form", { class: "row inline-form", onsubmit: (e) => (e.preventDefault(), joinSpace(joinCode.value)) }, joinCode, h("button", { class: "btn", text: t("spaces.join") })),
     ),
@@ -1930,8 +2112,7 @@ async function joinSpace(code) {
     const r = await api("/api/invites/accept", { method: "POST", body: { code } });
     await loadAll();
     toast(t("spaces.joined", { name: r.space.name }));
-    location.hash = "#/";
-    selectSpace(r.space.id);
+    location.hash = `#/s/${r.space.id}/`;
   });
 }
 
@@ -2400,7 +2581,8 @@ function payYearly(y, st) {
     const year = Number(st.due.slice(0, 4));
     await save("yearly_expenses", { ...y, category_ids: ids(y.category_ids), paid_year: Math.max(year, y.paid_year ?? 0) });
     state.prefill = { merchant: y.name, amount_minor: y.amount_minor, currency: y.currency, category_id: ids(y.category_ids)[0] ?? null };
-    location.hash = "#/nuevo";
+    // The payment goes to the space of what was paid.
+    location.hash = link("#/nuevo");
   });
 }
 
@@ -2419,26 +2601,21 @@ function debtsCard() {
 }
 
 /** #/plan: the month's lines by income and priority, the yearly set-aside and the close. */
+/**
+ * #/plan. docs/design/one-view.md: «Mi plan», then one section per shared space, each with its own
+ * close (spaces are never added up). Inside one space (`#/s/<id>/plan`), only that space.
+ */
 function viewPlan() {
   const month = state.month;
-  const all = live(state.plan_lines);
-  const lines = all.filter((l) => l.month === month);
-  const yearly = live(state.yearly_expenses);
-  const st = planStatus(lines, yearly, liveTx(), month);
   const rerender = () => viewPlan();
-  const lineRow = (l) => {
-    const actual = st.actual[l.id];
-    const check = h("input", { type: "checkbox", checked: Boolean(l.done), "aria-label": t("plan.done"), onchange: (e) => guarded(async () => (await save("plan_lines", { ...l, category_ids: ids(l.category_ids), done: e.target.checked }), rerender())) });
-    return h("div", { class: `row plan-line${l.done ? " done" : ""}` },
-      check,
-      h("div", { class: "grow tappable", ...openOnClick(() => editPlanLine(l, rerender)) },
-        h("b", { text: l.name }),
-        h("span", { class: "num", text: [l.owner, actual !== null ? t("plan.actual", { amount: money(actual, l.currency) }) : null].filter(Boolean).join(" · ") })),
-      h("b", { class: `num${actual !== null && actual > l.amount_minor && l.kind === "expense" ? " warn-text" : ""}`, text: money(l.amount_minor, l.currency) }));
-  };
-  const section = (title, list) => (list.length ? [h("p", { class: "group-title", text: title }), h("div", { class: "group" }, list.map(lineRow))] : []);
-  const prevMonth = shiftMonth(month, -1);
-  const canCopy = !lines.length && all.some((l) => l.month === prevMonth);
+  const sections = state.only || !multi()
+    ? planSection(month, rerender)
+    : state.spaces.flatMap((sp) => withSpace(sp.id, () => [
+        h("div", { class: "space-head" },
+          h("h2", { text: sp.kind === "personal" ? t("plan.mine") : spaceName(sp) }),
+          h("small", { class: "muted" }, sp.kind === "shared" ? icon("users") : icon("key"), whoSees(sp))),
+        ...planSection(month, rerender),
+      ]));
   render(
     h("div", { class: "page-head" },
       h("div", {}, h("p", { class: "eyebrow", text: t("plan.subtitle") }), h("h1", { text: t("plan.title") })),
@@ -2446,6 +2623,53 @@ function viewPlan() {
         h("button", { class: "icon-btn", "aria-label": t("month.previous"), onclick: () => ((state.month = shiftMonth(state.month, -1)), viewPlan()) }, icon("left")),
         h("strong", { text: fmtMonth(month) }),
         h("button", { class: "icon-btn", "aria-label": t("month.next"), onclick: () => ((state.month = shiftMonth(state.month, 1)), viewPlan()) }, icon("right")))),
+    ...sections,
+    h("p", { class: "eyebrow", text: t("plan.hint") }),
+  );
+}
+
+/** The plan of the space in view for a month: its close, lines, links and actions. */
+function planSection(month, rerender) {
+  const all = live(state.plan_lines);
+  const lines = all.filter((l) => l.month === month);
+  const yearly = live(state.yearly_expenses);
+  const st = planOf(month, all, yearly);
+  const derived = aporteFor(month);
+  const sp = currentSpace();
+  // A shared space: each member's aporte line says what they paid (docs/adr/0009-money-across-spaces.md).
+  const paid = sp?.kind === "shared" ? new Map(contributions(lines, liveTx(), sp.members, month).map((c) => [c.line.id, c])) : new Map();
+  const memberName = (id) => sp?.members?.find((m) => m.id === id)?.name ?? t("spaces.someone");
+  const lineRow = (l) => {
+    if (l.derived) {
+      // «Aporte a Casa»: edited through the shared line it comes from.
+      const source = allLive("plan_lines", l.space_id).find((x) => x.id === l.source_ids[0]);
+      return h("div", { class: "row plan-line" },
+        h("span", { class: "tile sm", bg: "linear-gradient(135deg, #22c58b, #0ea5a4)" }, icon("users")),
+        h("div", { class: "grow tappable", ...openOnClick(() => source && withSpace(l.space_id, () => editPlanLine(source, rerender))) },
+          h("b", { text: l.name }),
+          h("span", { class: "num", text: [t("plan.paidSoFar", { amount: money(l.actual, l.currency) }), whoSees(spaceOf(l.space_id))].join(" · ") })),
+        h("b", { class: `num${l.actual > l.amount_minor ? " warn-text" : ""}`, text: money(l.amount_minor, l.currency) }));
+    }
+    const actual = st.actual[l.id];
+    const c = paid.get(l.id);
+    const check = h("input", { type: "checkbox", checked: Boolean(l.done), "aria-label": t("plan.done"), onchange: (e) => guarded(async () => (await save("plan_lines", { ...l, category_ids: ids(l.category_ids), done: e.target.checked }), rerender())) });
+    return h("div", { class: `row plan-line${l.done ? " done" : ""}` },
+      check,
+      h("div", { class: "grow tappable", ...openOnClick(() => editPlanLine(l, rerender)) },
+        h("b", { text: l.name }),
+        h("span", { class: "num", text: [
+          l.owner,
+          c ? t("plan.memberPaid", { name: memberName(c.member_id), amount: money(c.paid, l.currency) }) : null,
+          actual !== null ? t("plan.actual", { amount: money(actual, l.currency) }) : null,
+        ].filter(Boolean).join(" · ") })),
+      h("b", { class: `num${actual !== null && actual > l.amount_minor && l.kind === "expense" ? " warn-text" : ""}`, text: money(l.amount_minor, l.currency) }));
+  };
+  const shown = [...lines, ...derived];
+  const section = (title, list) => (list.length ? [h("p", { class: "group-title", text: title }), h("div", { class: "group" }, list.map(lineRow))] : []);
+  const prevMonth = shiftMonth(month, -1);
+  const canCopy = !lines.length && all.some((l) => l.month === prevMonth);
+  const me = sp?.members?.find((m) => m.me);
+  return [
     planLinks(),
     h("div", { class: "grid two-up" },
       st.byCurrency.map((c) =>
@@ -2463,20 +2687,19 @@ function viewPlan() {
         applyRecords(r.records);
         rerender();
       }) }, icon("plus"), t("plan.copy", { month: fmtMonthName(prevMonth) }))) : null,
-    !lines.length && !canCopy ? h("section", { class: "card empty" }, h("span", { class: "big-emoji", text: "🗓️" }), h("b", { text: t("plan.emptyTitle") }), t("plan.empty")) : null,
-    ...section(t("plan.income"), lines.filter((l) => l.kind === "income")),
-    ...PRIORITIES.flatMap((p) => section(t(`plan.priority.${p}`), lines.filter((l) => l.kind === "expense" && (l.priority ?? 4) === p))),
+    !shown.length && !canCopy ? h("section", { class: "card empty" }, h("span", { class: "big-emoji", text: "🗓️" }), h("b", { text: t("plan.emptyTitle") }), t("plan.empty")) : null,
+    ...section(t("plan.income"), shown.filter((l) => l.kind === "income")),
+    ...PRIORITIES.flatMap((p) => section(t(`plan.priority.${p}`), shown.filter((l) => l.kind === "expense" && (l.priority ?? 4) === p))),
     yearly.length ? [h("p", { class: "group-title", text: t("yearly.title") }), h("div", { class: "group" }, h("div", { class: "row" }, h("div", { class: "grow" }, h("b", { text: t("plan.setAside") }), h("span", { text: t("plan.setAsideHint") })), h("b", { class: "num", text: Object.entries(yearlySetAside(yearly)).map(([c, v]) => money(v, c)).join(" + ") })))] : null,
     h("div", { class: "actions-row" },
       h("button", { class: "btn primary", onclick: () => editPlanLine({ kind: "expense", month }, rerender, true) }, icon("plus"), t("plan.addExpense")),
       h("button", { class: "btn", onclick: () => editPlanLine({ kind: "income", month }, rerender, true) }, icon("plus"), t("plan.addIncome")),
-      // Phase 3: each person's plan includes their share of a shared space.
-      currentSpace()?.kind === "personal"
-        ? state.spaces.filter((sp) => sp.kind === "shared").map((sp) =>
-            h("button", { class: "btn", onclick: () => editPlanLine({ kind: "expense", month, priority: 1, name: t("plan.shareName", { name: spaceName(sp) }) }, rerender, true) }, icon("users"), t("plan.addShare", { name: spaceName(sp) })))
+      // Each person's plan includes their share of a shared space: one line there, that is theirs.
+      sp?.kind === "personal"
+        ? sharedSpaces().filter((x) => !derived.some((l) => l.space_id === x.id)).map((x) =>
+            h("button", { class: "btn", onclick: () => withSpace(x.id, () => editPlanLine({ kind: "income", month, member_id: meId(), name: t("plan.aporteName", { name: me?.name ?? t("spaces.someone") }) }, rerender, true)) }, icon("users"), t("plan.addShare", { name: spaceName(x) })))
         : null),
-    h("p", { class: "eyebrow", text: t("plan.hint") }),
-  );
+  ];
 }
 
 /** New or existing plan line: income or expense, amount, priority, whose, categories. */
@@ -2489,7 +2712,16 @@ function editPlanLine(l, onchange, isNew = false) {
   const owner = textInput(l.owner, 60, t("accounts.owner"));
   const chips = categoryChips(ids(l.category_ids));
   const priorityField = field(t("plan.priorityLabel"), priority);
-  const syncKind = () => (priorityField.hidden = kind.value !== "expense");
+  // A shared space's income line can be one member's aporte (docs/adr/0009-money-across-spaces.md).
+  const sp = currentSpace();
+  const member = h("select", { class: "input", "aria-label": t("plan.member") },
+    h("option", { value: "", text: t("plan.noMember") }),
+    (sp?.members ?? []).map((m) => h("option", { value: m.id, selected: m.id === l.member_id, text: m.name ?? t("spaces.someone") })));
+  const memberField = sp?.kind === "shared" ? field(t("plan.member"), member, h("small", { class: "muted", text: t("plan.memberHint") })) : null;
+  const syncKind = () => {
+    priorityField.hidden = kind.value !== "expense";
+    if (memberField) memberField.hidden = kind.value !== "income";
+  };
   kind.addEventListener("change", syncKind);
   syncKind();
   formSheet({
@@ -2499,6 +2731,7 @@ function editPlanLine(l, onchange, isNew = false) {
       field(t("plan.kind"), kind),
       field(t("form.amount"), h("div", { class: "inline-form" }, amount, cur)),
       priorityField,
+      memberField,
       field(t("accounts.owner"), owner),
       field(t("plan.categories"), chips.el, h("small", { class: "muted", text: t("plan.categoriesHint") })),
     ],
@@ -2517,6 +2750,7 @@ function editPlanLine(l, onchange, isNew = false) {
         owner: owner.value.trim() || null,
         category_ids: chips.get(),
         done: Boolean(l.done),
+        member_id: memberField && kind.value === "income" ? member.value || null : (l.member_id ?? null),
         deleted: false,
       });
       onchange();
@@ -2685,8 +2919,10 @@ async function viewSettings(page = null) {
     );
   }
   if (page === "espacios") return sub("spaces.title", spacesGroup(rerender));
+  // docs/design/one-view.md: categories and cards are per space, one section each.
+  const perSpace = (fn) => (state.only || !multi() ? fn() : state.spaces.map((sp) => withSpace(sp.id, fn)));
   if (page === "categorias") {
-    return sub("categories.title",
+    return sub("categories.title", perSpace(() => [
         h("p", { class: "group-title", text: state.spaces.length > 1 ? `${t("categories.title")} · ${spaceName(currentSpace())}` : t("categories.title") }),
         h(
           "div",
@@ -2703,10 +2939,10 @@ async function viewSettings(page = null) {
           h("div", { class: "row" }, h("button", { class: "btn block", onclick: () => editCategory(null, rerender) }, icon("plus"), t("categories.add"))),
         ),
         suggestionsBox(rerender),
-    );
+    ]));
   }
   if (page === "tarjetas") {
-    return sub("accounts.title",
+    return sub("accounts.title", perSpace(() => [
         h("p", { class: "group-title", text: state.spaces.length > 1 ? `${t("accounts.title")} · ${spaceName(currentSpace())}` : t("accounts.title") }),
         h(
           "div",
@@ -2733,8 +2969,7 @@ async function viewSettings(page = null) {
           ),
           h("div", { class: "row" }, h("button", { class: "btn block", onclick: () => editAccount(null, rerender) }, icon("plus"), t("accounts.add"))),
         ),
-        h("p", { class: "eyebrow", text: t("accounts.cardHint") }),
-    );
+    ]), h("p", { class: "eyebrow", text: t("accounts.cardHint") }));
   }
 
   if (page === "automatica") return sub("auto.title", autoCategoryGroup());
@@ -2855,8 +3090,20 @@ ICONS.link = "M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71M14 11a
 
 // ---------- router ----------
 
-function router() {
+/** The page without its space: `#/s/<id>/plan` is `#/plan` in that space (docs/design/one-view.md). */
+function route() {
   const hash = location.hash || "#/";
+  const scoped = hash.match(/^#\/s\/([A-Za-z0-9_-]+)(\/.*)?$/);
+  if (scoped && bySpace[scoped[1]]) return { hash: `#${scoped[2] || "/"}`, only: scoped[1] };
+  return { hash: scoped ? "#/" : hash, only: null };
+}
+
+function router() {
+  const { hash, only } = route();
+  state.only = only;
+  useSpace(only ?? personalId());
+  // The space picked in the form lasts while the form is open (docs/design/one-view.md).
+  if (hash !== "#/nuevo") state.formSpace = null;
   const edit = hash.match(/^#\/editar\/(.+)$/);
   if (edit) {
     const tx = state.transactions.get(edit[1]);
@@ -2875,6 +3122,7 @@ function router() {
   // The money tools moved from Ajustes to Plan; old links still land.
   const moved = hash.match(/^#\/ajustes\/(sobres|ahorros|recordatorios|anuales)$/);
   if (moved) return (location.hash = `#/plan/${moved[1]}`);
+  if (hash === "#/") return viewMonth();
   const settings = hash.match(/^#\/ajustes(?:\/([a-z]+))?$/);
   if (settings) return guarded(() => viewSettings(SETTINGS_PAGES.includes(settings[1]) ? settings[1] : null));
   return viewMonth();

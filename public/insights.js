@@ -381,18 +381,20 @@ export function yearlySetAside(items) {
  * A month's plan against what happened, per currency, and each line's actual (null for a line
  * without categories, which the person checks off by hand).
  */
-export function planStatus(lines, yearly, txs, month, now = new Date()) {
+export function planStatus(lines, yearly, txs, month, now = new Date(), extra = []) {
   // A month that already ended closes at what happened: income that did not come will not come,
   // and a line with categories ends at what it reached.
   const closed = month < localMonth(now);
-  const mine = lines.filter((l) => !l.deleted && l.month === month);
+  // `extra`: derived lines with their own actual, like «Aporte a Casa» (aporteLines below).
+  const mine = [...lines.filter((l) => !l.deleted && l.month === month), ...extra.filter((l) => l.month === month)];
   const inMonth = txs.filter((t) => !t.deleted && (t.kind === "expense" || t.kind === "income") && localMonth(t.occurred_at) === month);
   const setAside = yearlySetAside(yearly);
   const currencies = new Set([...mine.map((l) => l.currency), ...inMonth.map((t) => t.currency), ...Object.keys(setAside)]);
   const actual = {};
   for (const l of mine) {
     const ids = new Set(idList(l.category_ids));
-    actual[l.id] = ids.size
+    actual[l.id] = l.derived ? l.actual
+      : ids.size
       ? inMonth.filter((t) => t.kind === l.kind && t.currency === l.currency && ids.has(t.category_id)).reduce((a, t) => a + t.amount_minor, 0)
       : null;
   }
@@ -404,7 +406,8 @@ export function planStatus(lines, yearly, txs, month, now = new Date()) {
     const aside = setAside[currency] ?? 0;
     const txc = inMonth.filter((t) => t.currency === currency);
     const actualIncome = sum(txc.filter((t) => t.kind === "income"));
-    const actualSpent = sum(txc.filter((t) => t.kind === "expense"));
+    // What the person paid in a shared space left their pocket too (docs/adr/0009-money-across-spaces.md).
+    const actualSpent = sum(txc.filter((t) => t.kind === "expense")) + ls.filter((l) => l.derived).reduce((a, l) => a + l.actual, 0);
     const covered = new Set(ls.filter((l) => l.kind === "expense").flatMap((l) => idList(l.category_ids)));
     const unplanned = sum(txc.filter((t) => t.kind === "expense" && !covered.has(t.category_id)));
     // The estimated close (docs/design/ux-journeys.md): every line ends at its plan, or at what it
@@ -580,4 +583,87 @@ export function loanProjection(account, { extra = account.extra_minor ?? 0, lump
     savedMonths: base.never || plan.never ? null : base.months - plan.months,
     savedInterest: base.never || plan.never ? null : base.interest - plan.interest,
   };
+}
+
+// ---------- money across spaces (docs/adr/0009-money-across-spaces.md) ----------
+
+/**
+ * The member who paid a movement of a shared space: the owner of the personal account it was
+ * charged to or, with no account, whoever added it. Paid with the space's own account: nobody.
+ */
+export function paidBy(tx, members) {
+  if (tx.account_space_id) return members.find((m) => m.personal === tx.account_space_id)?.id ?? null;
+  if (tx.account_id) return null;
+  return tx.created_by ?? null;
+}
+
+/** What one member put into a shared space in a month, per currency: expenses and savings they paid. */
+export function paidIn(txs, members, memberId, month) {
+  const out = {};
+  for (const t of txs) {
+    if (t.deleted || (t.kind !== "expense" && t.kind !== "saving") || localMonth(t.occurred_at) !== month) continue;
+    if (paidBy(t, members) === memberId) out[t.currency] = (out[t.currency] ?? 0) + t.amount_minor;
+  }
+  return out;
+}
+
+/**
+ * A member's contribution lines of a shared space (income lines with their member_id), with what
+ * they really paid that month. The line's actual is the paid amount in its currency.
+ */
+export function contributions(lines, txs, members, month) {
+  const own = lines.filter((l) => !l.deleted && l.month === month && l.kind === "income" && l.member_id);
+  const paid = new Map();
+  return own.map((l) => {
+    if (!paid.has(l.member_id)) paid.set(l.member_id, paidIn(txs, members, l.member_id, month));
+    return { line: l, member_id: l.member_id, paid: paid.get(l.member_id)[l.currency] ?? 0 };
+  });
+}
+
+/**
+ * The derived «Aporte a Casa» lines of a personal plan: one per shared space and currency where the
+ * person has a contribution line. `spaces` are { id, kind, name, members, lines, txs }.
+ */
+export function aporteLines(spaces, meId, month) {
+  const out = [];
+  for (const sp of spaces) {
+    if (sp.kind !== "shared") continue;
+    const mine = sp.lines.filter((l) => !l.deleted && l.month === month && l.kind === "income" && l.member_id === meId);
+    const paid = paidIn(sp.txs, sp.members, meId, month);
+    for (const currency of [...new Set(mine.map((l) => l.currency))].sort()) {
+      const of = mine.filter((l) => l.currency === currency);
+      out.push({
+        id: `aporte-${sp.id}-${currency}`,
+        derived: true,
+        space_id: sp.id,
+        source_ids: of.map((l) => l.id),
+        month,
+        kind: "expense",
+        name: sp.name,
+        amount_minor: of.reduce((a, l) => a + l.amount_minor, 0),
+        currency,
+        priority: 1,
+        category_ids: null,
+        actual: paid[currency] ?? 0,
+      });
+    }
+  }
+  return out;
+}
+
+/** Movements charged to a space's accounts: its own, plus those of other spaces paid with them. */
+export function chargedTo(spaceId, allTxs) {
+  return allTxs.filter((t) => (t.space_id === spaceId && !t.account_space_id) || t.account_space_id === spaceId);
+}
+
+/** The space where this merchant went last time, or null (docs/design/one-view.md). */
+export function suggestSpace(allTxs, merchant) {
+  const k = merchantKey(merchant);
+  if (!k) return null;
+  let best = null;
+  for (const t of allTxs) {
+    if (t.deleted || merchantKey(t.merchant) !== k) continue;
+    if (!best || t.occurred_at > best.occurred_at) best = t;
+  }
+  return best?.space_id ?? null;
 }

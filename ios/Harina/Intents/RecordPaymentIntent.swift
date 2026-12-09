@@ -43,11 +43,21 @@ struct RecordPaymentIntent: AppIntent {
         let account = Self.account(forCard: card, in: context)
         var dto = PaymentCapture.movement(merchant: merchant, amountText: amount, card: card, accountId: account?.id,
                                           defaultCurrency: AppSettings.defaultCurrency)
-        dto.space_id = Spaces.wire(account?.space ?? "")
+        // A personal card at a merchant that went to a shared space last time lands there, still
+        // charged to the card (docs/design/one-view.md, docs/adr/0009-money-across-spaces.md). Never
+        // before the person saw, once, who sees that space.
+        let cardSpace = account?.space ?? ""
+        let history = ((try? context.fetch(FetchDescriptor<Movement>(predicate: #Predicate { $0.deleted == false }))) ?? []).map(\.dto)
+        let learned = CrossSpace.suggestSpace(history, merchant: dto.merchant).map { Spaces.local($0) }
+        let space = learned.flatMap { l in
+            cardSpace.isEmpty && account != nil && Spaces.isShared(l) && !SharedOnce.needed(l) ? l : nil
+        } ?? cardSpace
+        dto.space_id = Spaces.wire(space)
+        if space != cardSpace { dto.account_space_id = Spaces.personalId }
         // Decision model, well-known merchants and Apple Intelligence (docs/design/apple-intelligence.md):
         // only acts when it is sure.
         var autoCategory: CategoryItem?
-        let brain = Smart.brain(context, space: account?.space ?? "")
+        let brain = Smart.brain(context, space: space)
         let decision = AppSettings.autoCategory && dto.needs_review == 0
             ? await Smart.categorize(dto, brain: brain)
             : brain.model.decide(brain.calibration, DecisionState(dto))
@@ -85,7 +95,7 @@ struct RecordPaymentIntent: AppIntent {
         }
         let money = Formatting.money(dto.amount_minor, dto.currency)
         // Envelope of the payment's category: what is left, and an alert at 80 % and 100 %.
-        let envelope = await Reminders.envelopeLine(for: dto, space: account?.space ?? "", notify: true)
+        let envelope = await Reminders.envelopeLine(for: dto, space: space, notify: true)
         let shown = dto.needs_review == 1
             ? String(localized: "intent.record.savedReview")
             : autoCategory.map { String(localized: "intent.record.savedAuto \(money) \($0.displayName)") }

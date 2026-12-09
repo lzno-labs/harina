@@ -22,9 +22,8 @@ enum CategoryStore {
         return try? context.fetch(FetchDescriptor<CategoryItem>(predicate: #Predicate { $0.uid == uid })).first
     }
 
-    /// Turns a suggestion on or off in the current space. Off is a tombstone, so it syncs everywhere.
-    static func toggle(_ s: SuggestedCategory, _ context: ModelContext) {
-        let space = Spaces.current
+    /// Turns a suggestion on or off in a space. Off is a tombstone, so it syncs everywhere.
+    static func toggle(_ s: SuggestedCategory, space: String, _ context: ModelContext) {
         if let c = item(s.id, space: space, context) {
             c.deleted.toggle()
             if !c.deleted { c.key = s.key }
@@ -47,7 +46,7 @@ struct CategoriesGrid: View {
     @Environment(\.modelContext) private var context
     @EnvironmentObject private var sync: SyncService
     @Query private var everything: [CategoryItem]
-    @AppStorage("space") private var space = ""
+    @Environment(\.harinaSpace) private var space
     private var all: [CategoryItem] { everything.inSpace(Spaces.valid(space)) }
     @State private var editing: CategoryItem?
     @State private var creating = false
@@ -70,7 +69,7 @@ struct CategoriesGrid: View {
                     cell(look: item.map { Looks.of($0) } ?? Looks.of(s),
                          name: item?.displayName ?? L("category." + s.key),
                          on: item != nil) {
-                        withAnimation(.snappy) { CategoryStore.toggle(s, context) }
+                        withAnimation(.snappy) { CategoryStore.toggle(s, space: Spaces.valid(space), context) }
                         Task { await sync.sync() }
                     }
                     .contextMenu {
@@ -100,8 +99,8 @@ struct CategoriesGrid: View {
             }
             Text("categories.hint").font(.footnote).foregroundStyle(.secondary)
         }
-        .sheet(item: $editing) { CategoryEditor(category: $0).environmentObject(sync) }
-        .sheet(isPresented: $creating) { CategoryEditor(category: nil).environmentObject(sync) }
+        .sheet(item: $editing) { CategoryEditor(category: $0).environmentObject(sync).environment(\.harinaSpace, Spaces.valid(space)) }
+        .sheet(isPresented: $creating) { CategoryEditor(category: nil).environmentObject(sync).environment(\.harinaSpace, Spaces.valid(space)) }
     }
 
     private func cell(look: CategoryLook, name: String, on: Bool, action: @escaping () -> Void) -> some View {
@@ -138,6 +137,7 @@ struct CategoryEditor: View {
     @Environment(\.modelContext) private var context
     @Environment(\.dismiss) private var dismiss
     @EnvironmentObject private var sync: SyncService
+    @Environment(\.harinaSpace) private var space
     @State private var name = ""
     @State private var icon: String?
     @State private var color: String?
@@ -232,7 +232,7 @@ struct CategoryEditor: View {
             c.touch()
         } else {
             context.insert(CategoryItem(CategoryDTO(id: UUID().uuidString, name: value, icon: icon, color: color,
-                                                    updated_at: SyncRules.now(), space_id: Spaces.wire(Spaces.current)), dirty: true))
+                                                    updated_at: SyncRules.now(), space_id: Spaces.wire(Spaces.valid(space))), dirty: true))
         }
         try? context.save()
         Task { await sync.sync() }

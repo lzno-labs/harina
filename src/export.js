@@ -84,13 +84,13 @@ export async function deleteAllData(db, space) {
     for (const id of ids) {
       stmts.push({ sql: "UPDATE meta SET value = value + 1 WHERE key = 'seq'", params: [] });
       const blank = {
-        transactions: ", amount_minor = 0, category_id = NULL, account_id = NULL, pot_id = NULL, pot_account_id = NULL, merchant = NULL, note = NULL, card = NULL, raw_amount = NULL",
+        transactions: ", amount_minor = 0, category_id = NULL, account_id = NULL, pot_id = NULL, pot_account_id = NULL, account_space_id = NULL, merchant = NULL, note = NULL, card = NULL, raw_amount = NULL",
         accounts: ", name = '', card = NULL, owner = NULL, note = NULL, balances = NULL, payment_minor = NULL, extra_minor = NULL",
         categories: ", key = NULL, name = NULL",
         reminders: ", name = '', amount_minor = NULL, note = NULL",
         budgets: ", name = '', category_ids = '[]'",
         pots: ", name = '', goal_minor = NULL, account_id = NULL, account_ids = NULL",
-        plan_lines: ", name = '', amount_minor = 0, owner = NULL, note = NULL, category_ids = NULL",
+        plan_lines: ", name = '', amount_minor = 0, owner = NULL, note = NULL, category_ids = NULL, member_id = NULL",
         yearly_expenses: ", name = '', amount_minor = 1, owner = NULL, note = NULL, category_ids = NULL",
         fixed_choices: ", merchant = NULL",
       }[t];

@@ -24,7 +24,10 @@ async function needShared(db, userId, spaceId, { owner = false } = {}) {
   return m;
 }
 
-/** The person's spaces with their members (names only: nothing else about other people). */
+/**
+ * The person's spaces with their members: names only, plus the opaque id of each member's personal
+ * space, so a movement paid with their card reads «Tarjeta de Ana» (docs/adr/0009-money-across-spaces.md).
+ */
 export async function listSpaces(db, userId) {
   const spaces = await db.all(
     "SELECT s.id, s.kind, s.name, m.role FROM members m JOIN spaces s ON s.id = m.space_id WHERE m.user_id = ? ORDER BY s.kind = 'personal' DESC, s.created_at",
@@ -33,12 +36,12 @@ export async function listSpaces(db, userId) {
   if (!spaces.length) return [];
   const ids = spaces.map((s) => s.id);
   const members = await db.all(
-    `SELECT m.space_id, m.user_id, m.role, u.name FROM members m JOIN users u ON u.id = m.user_id WHERE m.space_id IN (${ids.map(() => "?").join(",")}) ORDER BY m.created_at`,
+    `SELECT m.space_id, m.user_id, m.role, u.name, (SELECT p.space_id FROM members p JOIN spaces ps ON ps.id = p.space_id WHERE p.user_id = m.user_id AND ps.kind = 'personal' LIMIT 1) AS personal FROM members m JOIN users u ON u.id = m.user_id WHERE m.space_id IN (${ids.map(() => "?").join(",")}) ORDER BY m.created_at`,
     ids,
   );
   return spaces.map((s) => ({
     ...s,
-    members: members.filter((m) => m.space_id === s.id).map((m) => ({ id: m.user_id, name: m.name, role: m.role, me: m.user_id === userId })),
+    members: members.filter((m) => m.space_id === s.id).map((m) => ({ id: m.user_id, name: m.name, role: m.role, me: m.user_id === userId, personal: m.personal ?? null })),
   }));
 }
 

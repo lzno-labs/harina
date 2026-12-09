@@ -18,6 +18,8 @@ private func saveAndSync(_ context: ModelContext) {
 struct PaymentPrefill: Identifiable {
     let id = UUID()
     let dto: ReminderDTO
+    /// The space the movement goes to: the reminder's or the yearly expense's.
+    var space: String = ""
 }
 
 /// One thing that is coming: a reminder, a card, a yearly expense or a fixed charge.
@@ -37,10 +39,28 @@ struct PaymentItem: Identifiable {
     let auto: Bool
     let amounts: [String: Int64]
     let kind: Kind
+    /// Its space, for the tag in the merged list (docs/design/one-view.md).
+    var space: String = ""
 }
 
 enum Payments {
-    /// Everything that is coming in a space, from soonest.
+    /// Everything that is coming in every space the person looks at, from soonest, each with its space.
+    static func merged(_ spaces: [String], reminders: [ReminderItem], accounts: [AccountItem], yearly: [YearlyItem],
+                       movements: [Movement], recurring: [String: [Recurring]] = [:]) -> [PaymentItem] {
+        spaces.flatMap { sp in
+            all(space: sp, reminders: reminders, accounts: accounts, yearly: yearly, movements: movements, recurring: recurring[sp] ?? [])
+        }
+        .sorted { $0.days < $1.days }
+    }
+
+    /// The movements charged to a space's cards: its own, plus those of other spaces paid with one of
+    /// its cards (docs/adr/0009-money-across-spaces.md).
+    static func charged(_ space: String, _ movements: [Movement]) -> [TransactionDTO] {
+        movements.filter { ($0.accountSpace ?? $0.space) == space }.map(\.dto)
+    }
+
+    /// Everything that is coming in a space, from soonest. `movements` is every space's: a card's cycle
+    /// counts what it paid in a shared space too.
     static func all(space: String, reminders: [ReminderItem], accounts: [AccountItem], yearly: [YearlyItem],
                     movements: [Movement], recurring: [Recurring]) -> [PaymentItem] {
         var out: [PaymentItem] = []
@@ -49,7 +69,7 @@ enum Payments {
             let amounts: [String: Int64] = r.amountMinor.map { [r.currency ?? AppSettings.defaultCurrency: $0] } ?? [:]
             out.append(PaymentItem(id: "r-" + r.uid, days: st.days, paid: st.status == .paid, auto: false, amounts: amounts, kind: .reminder(r, st)))
         }
-        let txs = movements.map(\.dto)
+        let txs = charged(space, movements)
         for a in accounts.inSpace(space) where a.kind == "card" {
             if let c = PlanTools.cardCycle(a.dto, txs) {
                 if CardCut.justCut(c) {
@@ -67,7 +87,12 @@ enum Payments {
         for r in recurring {
             out.append(PaymentItem(id: "f-" + r.id, days: r.daysToNext, paid: false, auto: true, amounts: [r.currency: r.amount], kind: .fixed(r)))
         }
-        return out.sorted { $0.days < $1.days }
+        return out.map { item -> PaymentItem in
+            var i = item
+            i.space = space
+            return i
+        }
+        .sorted { $0.days < $1.days }
     }
 
     /// «Ya pagué» on a yearly expense: checked off for its year, then the movement to fill in.
@@ -77,7 +102,8 @@ enum Payments {
         y.touch()
         saveAndSync(context)
         return PaymentPrefill(dto: ReminderDTO(id: UUID().uuidString, name: y.name, amount_minor: y.amountMinor, currency: y.currency,
-                                               day_of_month: 1, category_id: y.categoryIds.first, updated_at: SyncRules.now()))
+                                               day_of_month: 1, category_id: y.categoryIds.first, updated_at: SyncRules.now()),
+                              space: y.space)
     }
 }
 
@@ -90,6 +116,13 @@ struct PaymentRow: View {
     let edit: (PaymentItem) -> Void
 
     var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            SpaceTag(space: item.space)
+            row
+        }
+    }
+
+    @ViewBuilder private var row: some View {
         switch item.kind {
         case let .reminder(r, st):
             ReminderRow(reminder: r, state: st) { payReminder(r) }
@@ -114,17 +147,20 @@ struct TodayCard: View {
     @Query(filter: #Predicate<ReminderItem> { $0.deleted == false }) private var reminders: [ReminderItem]
     @Query(filter: #Predicate<AccountItem> { $0.deleted == false }) private var accounts: [AccountItem]
     @Query(filter: #Predicate<YearlyItem> { $0.deleted == false }) private var yearly: [YearlyItem]
-    @AppStorage("space") private var space = ""
+    @Query(filter: #Predicate<Movement> { $0.deleted == false }) private var allMovements: [Movement]
+    @Environment(\.harinaSpace) private var space
     @State private var prefill: PaymentPrefill?
     @State private var editingAccount: AccountItem?
     @State private var editingYearly: YearlyItem?
 
     var body: some View {
         let here = Spaces.valid(space)
-        let due = Payments.all(space: here, reminders: reminders, accounts: accounts, yearly: yearly, movements: movements, recurring: [])
+        // The personal summary shows what is due in every space, tagged (docs/design/one-view.md).
+        let spaces = here.isEmpty ? Spaces.all : [here]
+        let due = Payments.merged(spaces, reminders: reminders, accounts: accounts, yearly: yearly, movements: allMovements)
             .filter { !$0.paid && !$0.auto && $0.days <= 3 }
         let count = due.count + (pending > 0 ? 1 : 0)
-        let anything = !movements.isEmpty || !reminders.inSpace(here).isEmpty || !yearly.inSpace(here).isEmpty
+        let anything = !movements.isEmpty || spaces.contains { !reminders.inSpace($0).isEmpty || !yearly.inSpace($0).isEmpty }
         if count > 0 || anything {
             VStack(alignment: .leading, spacing: 12) {
                 HStack {
@@ -152,7 +188,7 @@ struct TodayCard: View {
                 }
                 ForEach(Array(due.prefix(pending > 0 ? 2 : 3))) { item in
                     PaymentRow(item: item, brain: nil,
-                               payReminder: { r in prefill = PaymentPrefill(dto: r.dto) },
+                               payReminder: { r in prefill = PaymentPrefill(dto: r.dto, space: r.space) },
                                payYearly: { y, st in prefill = Payments.payYearly(y, st, context: context) },
                                edit: open)
                 }
@@ -164,6 +200,7 @@ struct TodayCard: View {
             .card()
             .sheet(item: $prefill) { p in
                 NavigationStack { MovementForm(movement: nil, prefill: p.dto) }.environmentObject(SyncService.shared)
+                    .environment(\.harinaSpace, p.space)
             }
             .sheet(item: $editingAccount) { a in NavigationStack { AccountForm(account: a) }.environmentObject(SyncService.shared) }
             .sheet(item: $editingYearly) { y in NavigationStack { YearlyForm(item: y) } }
@@ -188,7 +225,7 @@ struct PaymentsView: View {
     @Query(filter: #Predicate<Movement> { $0.deleted == false }) private var allMovements: [Movement]
     @Query(filter: #Predicate<CategoryItem> { $0.deleted == false }) private var allCategories: [CategoryItem]
     @Query(filter: #Predicate<FixedChoiceItem> { $0.deleted == false }) private var choices: [FixedChoiceItem]
-    @AppStorage("space") private var space = ""
+    @Environment(\.harinaSpace) private var space
     @State private var prefill: PaymentPrefill?
     @State private var editingAccount: AccountItem?
     @State private var editingYearly: YearlyItem?
@@ -196,15 +233,21 @@ struct PaymentsView: View {
 
     var body: some View {
         let here = Spaces.valid(space)
-        let movements = allMovements.inSpace(here)
-        let brain = Smart.brain(movements: movements, categories: allCategories.inSpace(here))
+        // Every space in one list, each row tagged; inside a shared space, only that one (docs/design/one-view.md).
+        let spaces = here.isEmpty ? Spaces.all : [here]
+        let brains = Dictionary(uniqueKeysWithValues: spaces.map { sp in
+            (sp, Smart.brain(movements: allMovements.inSpace(sp), categories: allCategories.inSpace(sp)))
+        })
         // Only the charges the person confirmed as fixed (docs/design/fixed-charge-confirmation.md).
-        let fixed = FixedChoices.answered(brain.recurring, choices, space: here).filter { $0.choice == "yes" }
-        let all = Payments.all(space: here, reminders: reminders, accounts: accounts, yearly: yearly, movements: movements, recurring: fixed)
+        let fixed = Dictionary(uniqueKeysWithValues: spaces.map { sp in
+            (sp, FixedChoices.answered(brains[sp]?.recurring ?? [], choices, space: sp).filter { $0.choice == "yes" })
+        })
+        let all = Payments.merged(spaces, reminders: reminders, accounts: accounts, yearly: yearly, movements: allMovements, recurring: fixed)
         let open = all.filter { !$0.paid }
         let soon = open.filter { $0.days <= 7 }
+        // The week's total is the space in view only: spaces are never added up.
         var week: [String: Int64] = [:]
-        for p in soon { for (c, v) in p.amounts { week[c, default: 0] += v } }
+        for p in soon where p.space == here { for (c, v) in p.amounts { week[c, default: 0] += v } }
         return List {
             if !week.isEmpty {
                 Section {
@@ -217,9 +260,9 @@ struct PaymentsView: View {
             if all.isEmpty {
                 Section { Text("payments.empty").foregroundStyle(.secondary) }
             }
-            section("payments.soon", soon, brain)
-            section("payments.later", open.filter { $0.days > 7 }, brain)
-            section("payments.paid", all.filter(\.paid), brain)
+            section("payments.soon", soon, brains)
+            section("payments.later", open.filter { $0.days > 7 }, brains)
+            section("payments.paid", all.filter(\.paid), brains)
             Section {
                 Button { adding = true } label: { Label("reminders.create", systemImage: "plus") }
                 NavigationLink("reminders.title") { RemindersView() }
@@ -233,18 +276,19 @@ struct PaymentsView: View {
         .navigationTitle("payments.title")
         .sheet(item: $prefill) { p in
             NavigationStack { MovementForm(movement: nil, prefill: p.dto) }.environmentObject(SyncService.shared)
+                .environment(\.harinaSpace, p.space)
         }
         .sheet(item: $editingAccount) { a in NavigationStack { AccountForm(account: a) }.environmentObject(SyncService.shared) }
         .sheet(item: $editingYearly) { y in NavigationStack { YearlyForm(item: y) } }
         .sheet(isPresented: $adding) { NavigationStack { ReminderForm() } }
     }
 
-    @ViewBuilder private func section(_ title: LocalizedStringKey, _ list: [PaymentItem], _ brain: Brain) -> some View {
+    @ViewBuilder private func section(_ title: LocalizedStringKey, _ list: [PaymentItem], _ brains: [String: Brain]) -> some View {
         if !list.isEmpty {
             Section(title) {
                 ForEach(list) { item in
-                    PaymentRow(item: item, brain: brain,
-                               payReminder: { r in prefill = PaymentPrefill(dto: r.dto) },
+                    PaymentRow(item: item, brain: brains[item.space],
+                               payReminder: { r in prefill = PaymentPrefill(dto: r.dto, space: r.space) },
                                payYearly: { y, st in prefill = Payments.payYearly(y, st, context: context) },
                                edit: open)
                 }

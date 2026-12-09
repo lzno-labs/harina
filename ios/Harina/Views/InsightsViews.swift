@@ -188,10 +188,10 @@ struct FixedView: View {
     @Environment(\.modelContext) private var context
     @Query(filter: #Predicate<FixedChoiceItem> { $0.deleted == false }) private var choices: [FixedChoiceItem]
     @Query(filter: #Predicate<Movement> { $0.deleted == false }) private var allMovements: [Movement]
-    @AppStorage("space") private var spaceM = ""
+    @Environment(\.harinaSpace) private var spaceM
     private var movements: [Movement] { allMovements.inSpace(Spaces.valid(spaceM)) }
     @Query(filter: #Predicate<CategoryItem> { $0.deleted == false }) private var allCategories: [CategoryItem]
-    @AppStorage("space") private var spaceC = ""
+    @Environment(\.harinaSpace) private var spaceC
     private var categories: [CategoryItem] { allCategories.inSpace(Spaces.valid(spaceC)) }
 
     var body: some View {
@@ -260,10 +260,10 @@ struct FixedView: View {
 
 struct AutoCategorySection: View {
     @Query(filter: #Predicate<Movement> { $0.deleted == false }) private var allMovements: [Movement]
-    @AppStorage("space") private var spaceM = ""
+    @Environment(\.harinaSpace) private var spaceM
     private var movements: [Movement] { allMovements.inSpace(Spaces.valid(spaceM)) }
     @Query(filter: #Predicate<CategoryItem> { $0.deleted == false }) private var allCategories: [CategoryItem]
-    @AppStorage("space") private var spaceC = ""
+    @Environment(\.harinaSpace) private var spaceC
     private var categories: [CategoryItem] { allCategories.inSpace(Spaces.valid(spaceC)) }
     @AppStorage("autoCategory") private var enabled = true
     @AppStorage("appleIntelligence") private var useAI = true
