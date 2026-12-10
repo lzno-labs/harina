@@ -8,7 +8,11 @@ import { spacesOf } from "./people.js";
 import { push, ValidationError } from "./sync.js";
 
 export const LANG = "es";
-export const t = (key) => lookup(LANG, key);
+/** A text in the person's language; `{name}` style placeholders are filled from `vars`. */
+export const t = (key, vars) => {
+  const s = lookup(LANG, key);
+  return vars ? s.replace(/\{(\w+)\}/g, (_, k) => String(vars[k] ?? "")) : s;
+};
 
 export const MAX_BATCH = 100;
 

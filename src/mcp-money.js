@@ -57,6 +57,13 @@ function findMember(space, value) {
   return space?.members.find((m) => m.id === value || (k && merchantKey(m.name ?? "") === k)) ?? null;
 }
 
+/** Why a member was refused; in a shared space, who its members are, so the next try can name one. */
+function memberError(kind, space) {
+  if (kind !== "income" || space?.kind !== "shared") return fail("member");
+  const names = space.members.map((m) => m.name ?? t("spaces.someone")).join(", ");
+  return { error: t("mcp.errors.memberName", { space: space.name ?? "", names }) };
+}
+
 /** The space a read is limited to: none (every space), or the one the person named. */
 function readSpace(who, value) {
   if (value === undefined || value === null || value === "") return { space: null };
@@ -247,7 +254,9 @@ export const MONEY_READ_TOOLS = [
       const named = (l) => ({ ...l, member_name: l.member_id ? (findMember(spaces.get(l.space_id), l.member_id)?.name ?? null) : null });
       const lines = inSpace(c.plan_lines, sp.space).map(named);
       // The personal plan includes what the person puts into each shared space.
-      const extra = sp.space === who.personal ? aporteLines([...spaces.values()].map((s) => ({ ...s, lines: inSpace(c.plan_lines, s.id), txs: inSpace(c.txs, s.id) })), who.userId, month) : [];
+      const extra = sp.space === who.personal ? aporteLines([...spaces.values()].map((s) => ({ ...s, lines: inSpace(c.plan_lines, s.id), txs: inSpace(c.txs, s.id) })), who.userId, month)
+        // The same name the app and the web show: «Aporte a Casa».
+        .map((l) => ({ ...l, name: t("plan.shareName", { name: l.name }) })) : [];
       const st = planStatus(lines, inSpace(c.yearly_expenses, sp.space), inSpace(c.txs, sp.space), month, c.now, extra);
       const mine = [...lines.filter((l) => l.month === month), ...extra].sort(lineOrder);
       const [y, m] = month.split("-").map(Number);
@@ -432,7 +441,7 @@ function planLineRow(item, { cfg, month, inMonth, categories, space, strict, spa
     if (item.member === null || item.member === "") row.member_id = null;
     else {
       const m = kind === "income" && spaceInfo?.kind === "shared" ? findMember(spaceInfo, item.member) : null;
-      if (!m) return fail("member");
+      if (!m) return memberError(kind, spaceInfo);
       row.member_id = m.id;
     }
   }
