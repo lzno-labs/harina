@@ -1,0 +1,31 @@
+# App Store screenshots from the demo mode (ios/scripts/screenshots.sh), on demand. Made-up data only;
+# no secrets. The PNGs are kept as a workflow artifact for 14 days.
+name: screenshots
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  shots:
+    runs-on: xcode-27
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - name: Generate the Xcode project
+        run: brew install xcodegen && cd ios && xcodegen
+      - name: Build for the simulator (unsigned)
+        run: |
+          cd ios
+          xcodebuild -project Harina.xcodeproj -scheme Harina \
+            -destination 'generic/platform=iOS Simulator' -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO build
+      - name: Take the screenshots
+        run: ios/scripts/screenshots.sh ios/build/Build/Products/Debug-iphonesimulator/harina.app shots
+      - uses: actions/upload-artifact@v4
+        with:
+          name: screenshots
+          path: shots
+          retention-days: 14

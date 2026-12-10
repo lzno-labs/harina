@@ -1,0 +1,28 @@
+Harina te dice a dónde se va tu plata sin que tengas que anotar cada compra.
+
+Cada vez que pagas con Apple Pay, un atajo del iPhone anota el pago en Harina, aunque no haya señal. Tú solo revisas la categoría cuando Harina no está segura.
+
+TU MES DE UN VISTAZO
+• Cuánto llevas gastado e ingresado, en colones y en dólares, sin mezclarlos.
+• En qué se va: tus categorías, con el ritmo del mes y la comparación con el mes anterior.
+• «Para hoy»: lo que toca pagar y lo que falta revisar.
+
+UN PLAN QUE SE CUMPLE
+• Planea el mes: ingresos, gastos por prioridad y lo que apartas para gastos anuales como el marchamo o los seguros.
+• Harina calcula lo real con tus movimientos y te dice cómo vas a cerrar el mes.
+• Tarjetas con su fecha de corte y de pago, préstamos, ahorros y recordatorios de pago.
+
+LO DE LA CASA, JUNTO A LO TUYO
+• Crea un espacio compartido, por ejemplo «Casa», e invita a tu pareja o a tu familia.
+• Ves lo personal y lo compartido en la misma pantalla, cada cosa con su etiqueta.
+• Tu aporte a la casa aparece en tu plan con lo que ya pagaste.
+• Lo personal solo lo ves tú.
+
+TUS DATOS SON TUYOS
+• Funciona sin cuenta, solo en tu iPhone. Si quieres usarla en la web o compartir, creas una cuenta con una llave de acceso, sin contraseñas.
+• Sin conexión al banco y sin publicidad. Harina no te rastrea.
+• Exporta todo en CSV o JSON cuando quieras.
+• Face ID para abrirla.
+• Inteligencia artificial solo si la activas: en iPhones con Apple Intelligence, dentro del teléfono; en los demás, solo con tu permiso.
+
+Harina es de código abierto y gratis.

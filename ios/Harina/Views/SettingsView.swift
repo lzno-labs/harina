@@ -199,7 +199,18 @@ struct AccountView: View {
                 Section {
                     Button("settings.unlink", role: .destructive) { confirmUnlink = true }
                 } footer: {
-                    Text("settings.deleteHint")
+                    Text("settings.unlinkHint")
+                }
+                // Deleting the account is done on the web, after signing in with the passkey: a link
+                // straight to that page (App Store Review Guideline 5.1.1(v)).
+                Section {
+                    if let page = URL(string: "/#/ajustes/cuenta", relativeTo: url)?.absoluteURL {
+                        Link(destination: page) {
+                            Label("settings.deleteAccount", systemImage: "trash").foregroundStyle(Theme.spend)
+                        }
+                    }
+                } footer: {
+                    Text("settings.deleteAccountHint")
                 }
             } else {
                 Section {

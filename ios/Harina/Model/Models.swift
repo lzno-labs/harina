@@ -424,6 +424,14 @@ enum Store {
     /// One container for the app and its App Intents (they run in the app's process).
     static let container: ModelContainer = {
         do {
+            if Demo.on {
+                // App Store screenshots: made-up data in memory, never the person's store.
+                let demo = try ModelContainer(for: Movement.self, CategoryItem.self, AccountItem.self,
+                                              ReminderItem.self, BudgetItem.self, PotItem.self, PlanLineItem.self, YearlyItem.self,
+                                              FixedChoiceItem.self, configurations: ModelConfiguration(isStoredInMemoryOnly: true))
+                Demo.seed(demo)
+                return demo
+            }
             // Spaces changed the category key (ADR-0006): a new store file; test data was discarded.
             let url = URL.applicationSupportDirectory.appending(path: "harina-spaces.store")
             return try ModelContainer(for: Movement.self, CategoryItem.self, AccountItem.self,
