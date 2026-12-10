@@ -8,14 +8,18 @@ out="$2"
 mkdir -p "$out"
 bundle=$(/usr/libexec/PlistBuddy -c "Print CFBundleIdentifier" "$app/Info.plist")
 
-# The newest iOS runtime and the largest «Pro Max» iPhone (the 6.9-inch size App Store Connect asks for).
+# The newest iOS runtime and its largest iPhone (App Store Connect asks for the 6.9-inch or 6.5-inch
+# size): a «Pro Max», else a «Plus», else an «Air», else the last iPhone the runtime lists.
 read -r runtime devtype < <(xcrun simctl list -j | python3 -c '
 import json, sys
 d = json.load(sys.stdin)
 rt = [r for r in d["runtimes"] if r.get("isAvailable") and r.get("platform") == "iOS"][-1]
-types = rt.get("supportedDeviceTypes") or d["devicetypes"]
-dt = [t for t in types if "Pro Max" in t["name"]][-1]
-print(rt["identifier"], dt["identifier"])')
+iphones = lambda ts: [t for t in ts if t["name"].startswith("iPhone")]
+types = iphones(rt.get("supportedDeviceTypes") or []) or iphones(d["devicetypes"])
+print("iPhones in", rt["name"], ":", ", ".join(t["name"] for t in types), file=sys.stderr)
+pick = next(([t for t in types if w in t["name"]] for w in ("Pro Max", "Plus", "Air") if any(w in t["name"] for t in types)), types)[-1]
+print("Using", pick["name"], file=sys.stderr)
+print(rt["identifier"], pick["identifier"])')
 udid=$(xcrun simctl create harina-shots "$devtype" "$runtime")
 trap 'xcrun simctl shutdown "$udid" >/dev/null 2>&1 || true; xcrun simctl delete "$udid" >/dev/null 2>&1 || true' EXIT
 
@@ -41,4 +45,5 @@ shot 0 1-resumen
 shot 1 2-movimientos
 shot 3 3-plan
 shot 2 4-anotar
-ls -l "$out"
+# The sizes App Store Connect takes for iPhone: 1320x2868, 1290x2796, 1284x2778 or 1242x2688.
+for f in "$out"/*.png; do sips -g pixelWidth -g pixelHeight "$f" | tail -2 | tr -s ' ' | tr '\n' ' '; echo " $f"; done
