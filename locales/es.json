@@ -632,6 +632,7 @@
       "repeated": "Repite otro elemento de la misma llamada.",
       "notFoundItem": "No existe; revisa el id o el nombre con la herramienta de lista.",
       "member": "El aporte de un miembro solo va en un ingreso de un espacio compartido, con el nombre de alguien de ese espacio.",
+      "memberName": "Nadie en {space} tiene ese nombre. Sus miembros: {names}. Cada persona pone su nombre en Ajustes, Espacios.",
       "recurringNotFound": "No hay un cobro que se repita con ese comercio; revisa el nombre con list_recurring.",
       "recurringCurrency": "Ese comercio cobra en más de una moneda; di cuál:",
       "name": "Falta el nombre.",

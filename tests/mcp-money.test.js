@@ -298,6 +298,7 @@ test("a shared income line can be a member's aporte: the personal plan shows it 
   const aporte = plan.lines.find((l) => l.derived_from);
   assert.equal(aporte.derived_from.space_id, casa.id);
   assert.equal(aporte.kind, "expense");
+  assert.equal(aporte.name, "Aporte a Casa");
   assert.match(aporte.amount, /50000/);
   assert.match(aporte.actual, /20000/);
   const casaPlan = await data("get_plan", { month, space: "Casa" });
@@ -306,5 +307,8 @@ test("a shared income line can be a member's aporte: the personal plan shows it 
   // A member only goes on a shared income line.
   const bad = await tool("save_plan_lines", { month, lines: [{ name: "X", kind: "income", amount: "1", member: "Primera" }] });
   assert.match(JSON.stringify(bad), /aporte de un miembro/);
+  // A name nobody in the space has: the error says who the members are.
+  const unknown = await tool("save_plan_lines", { month, space: "Casa", lines: [{ name: "Y", kind: "income", amount: "1", member: "Nadie" }] });
+  assert.match(JSON.stringify(unknown), /Nadie en Casa tiene ese nombre\. Sus miembros: Primera\./);
   assert.ok(accounts.created);
 });
