@@ -8,7 +8,7 @@ struct RootView: View {
     @Query(filter: #Predicate<Movement> { $0.deleted == false }) private var allMovements: [Movement]
     /// Every space: the badge and the first capture count them all (docs/design/one-view.md).
     private var movements: [Movement] { allMovements }
-    @State private var tab = 0
+    @State private var tab = Demo.tab
     /// The tab to go back to after saving from «Anotar».
     @State private var lastTab = 0
     /// The movement just saved from «Anotar», confirmed with a banner that can undo it.

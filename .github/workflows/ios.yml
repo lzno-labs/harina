@@ -36,5 +36,8 @@ jobs:
         run: |
           cd ios
           xcodebuild -project Harina.xcodeproj -scheme Harina \
-            -destination 'generic/platform=iOS Simulator' \
+            -destination 'generic/platform=iOS Simulator' -derivedDataPath build \
             CODE_SIGNING_ALLOWED=NO build
+      # App Store Connect refuses an app without its privacy manifest.
+      - name: The privacy manifest is in the app
+        run: test -f ios/build/Build/Products/Debug-iphonesimulator/harina.app/PrivacyInfo.xcprivacy

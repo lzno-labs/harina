@@ -438,7 +438,9 @@
 "settings.noAccount" = "Sin cuenta";
 "settings.noAccountHint" = "Tus datos están solo en este iPhone. Toca para respaldarlos.";
 "settings.webHint" = "Para ver y editar todo en la computadora.";
-"settings.deleteHint" = "Desvincular deja tus datos en este iPhone. Para borrar tu cuenta y tus datos del servidor, entra en la web: Ajustes, «Borrar mi cuenta».";
+"settings.unlinkHint" = "Desvincular deja tus datos en este iPhone y deja de sincronizarlos. Tu cuenta sigue en el servidor.";
+"settings.deleteAccount" = "Borrar mi cuenta";
+"settings.deleteAccountHint" = "Abre la web en Ajustes, Cuenta. Ahí entras con tu llave de acceso y borras tu cuenta y todos tus datos del servidor. No se puede deshacer.";
 "settings.unlinkConfirm" = "¿Desvincular este iPhone? Tus datos se quedan aquí y en el servidor.";
 "accounts.empty" = "Las tarjetas aparecen solas con el primer pago de Apple Pay de cada una. También puedes agregarlas con +.";
 "accounts.addHint" = "El nombre de la tarjeta, tal como lo muestra Wallet, ayuda a que Harina la reconozca.";
