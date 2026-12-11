@@ -2,6 +2,8 @@
 
 Status: Approved by the owner on 2026-12-09 («Dale pero quiero todo en una sola fase todo junto en la menor cantidad de PRs»).
 
+Replaced in part by docs/design/shared-by-category.md (ADR-0010): the Anotar «Personal / Casa» toggle and the learned space below no longer apply.
+
 Applies: ADR-0006 (people and spaces), ADR-0009 (money across spaces), docs/design/ux-journeys.md (summary, plan, Pagos), docs/design/people-and-spaces.md.
 
 ## Problem
