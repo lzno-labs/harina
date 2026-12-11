@@ -8,17 +8,25 @@ out="$2"
 mkdir -p "$out"
 bundle=$(/usr/libexec/PlistBuddy -c "Print CFBundleIdentifier" "$app/Info.plist")
 
-# The newest iOS runtime and its largest iPhone (App Store Connect asks for the 6.9-inch or 6.5-inch
-# size): a «Pro Max», else a «Plus», else an «Air», else the last iPhone the runtime lists.
+# The largest one-screen iPhone of the newest iOS runtime that has one (App Store Connect asks for the
+# 6.9-inch or 6.5-inch size): a «Pro Max», else a «Plus», else an «Air», else any iPhone; the newest model of that kind. Two-screen
+# models are skipped: a screenshot of them is not an App Store size.
 read -r runtime devtype < <(xcrun simctl list -j | python3 -c '
-import json, sys
+import json, re, sys
 d = json.load(sys.stdin)
-rt = [r for r in d["runtimes"] if r.get("isAvailable") and r.get("platform") == "iOS"][-1]
-iphones = lambda ts: [t for t in ts if t["name"].startswith("iPhone")]
-types = iphones(rt.get("supportedDeviceTypes") or []) or iphones(d["devicetypes"])
-print("iPhones in", rt["name"], ":", ", ".join(t["name"] for t in types), file=sys.stderr)
-pick = next(([t for t in types if w in t["name"]] for w in ("Pro Max", "Plus", "Air") if any(w in t["name"] for t in types)), types)[-1]
-print("Using", pick["name"], file=sys.stderr)
+phones = lambda ts: [t for t in ts if t["name"].startswith("iPhone") and "Duo" not in t["name"] and "Fold" not in t["name"]]
+runtimes = [r for r in d["runtimes"] if r.get("isAvailable") and r.get("platform") == "iOS"]
+for r in runtimes:
+    print(r["name"], ":", ", ".join(t["name"] for t in r.get("supportedDeviceTypes") or []), file=sys.stderr)
+for rt in reversed(runtimes):
+    types = phones(rt.get("supportedDeviceTypes") or [])
+    if types:
+        break
+else:
+    rt, types = runtimes[-1], phones(d["devicetypes"])
+gen = lambda t: int((re.findall(r"\d+", t["name"]) or ["0"])[0])
+pick = max(next(([t for t in types if w in t["name"]] for w in ("Pro Max", "Plus", "Air") if any(w in t["name"] for t in types)), types), key=gen)
+print("Using", pick["name"], "on", rt["name"], file=sys.stderr)
 print(rt["identifier"], pick["identifier"])')
 udid=$(xcrun simctl create harina-shots "$devtype" "$runtime")
 trap 'xcrun simctl shutdown "$udid" >/dev/null 2>&1 || true; xcrun simctl delete "$udid" >/dev/null 2>&1 || true' EXIT
