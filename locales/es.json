@@ -122,9 +122,7 @@
     "suggestedShort": "Sugerida",
     "saveExpense": "Guardar gasto",
     "saveIncome": "Guardar ingreso",
-    "edit": "Editar",
-    "yourCard": "Tu tarjeta: {name}",
-    "yourCardHint": "Solo tú ves su nombre y su saldo; los demás ven «Tarjeta de» y tu nombre."
+    "edit": "Editar"
   },
   "review": {
     "title": "Por revisar",
@@ -173,7 +171,22 @@
     "customEmoji": "O escribe cualquier emoji",
     "color": "Color",
     "suggestions": "Sugerencias para agregar",
-    "sharedSuffix": "(compartida)"
+    "sharedSuffix": "(compartida)",
+    "yours": "Tuyas",
+    "sharedWith": "Compartidas con {names}",
+    "sharedIn": "Compartidas en {name}",
+    "share": "Compartir",
+    "shareTitle": "Compartir «{name}»",
+    "shareWhere": "Con qué espacio",
+    "shareNew": "Crear una «{name}» compartida nueva",
+    "shareNewHint": "La tuya se queda como está, con su historia. Lo que anoten en la nueva lo ve {names}.",
+    "shareHistory": "Compartir «{name}» con sus {count} gastos",
+    "shareHistoryHint": "{names} va a ver esos gastos. Los que salieron de un ahorro se quedan contigo.",
+    "sharedDone": "Listo, ahora la comparten con {names}.",
+    "alsoShared": "Ya hay una compartida con este nombre.",
+    "sharedEmpty": "Todavía no comparten ninguna categoría. Agrega una o compártela desde las tuyas.",
+    "addShared": "Agregar categoría compartida",
+    "shareHistoryOne": "Compartir «{name}» con su gasto"
   },
   "accounts": {
     "title": "Cuentas y tarjetas",
@@ -723,18 +736,17 @@
     "joinTitle": "Te invitaron a un espacio compartido",
     "joinText": "Verás y podrás anotar los movimientos de ese espacio. Tu espacio Personal sigue siendo solo tuyo.",
     "notNow": "Ahora no",
-    "hint": "Lo de tu espacio Personal solo lo ves tú. En un espacio compartido, sus miembros ven y anotan juntos. Una tarjeta pertenece a un espacio: sus pagos con Apple Pay caen ahí.",
+    "hint": "Lo de tu espacio Personal solo lo ves tú. Lo que anotes en una categoría, tarjeta o ahorro compartido lo ven todos los miembros de ese espacio.",
     "cardSpace": "Espacio de {name}",
-    "moveTo": "Mover a otro espacio",
-    "moved": "Movido a {name}.",
     "seenBy": "Lo ve {names}",
     "onlyYou": "Solo tú",
     "cardOf": "Tarjeta de {name}",
     "backToMonth": "Tu mes",
     "backToAll": "Todo junto",
     "all": "Todo",
-    "where": "Dónde va",
-    "firstShared": "Esto va a {name}. {who}: va a ver el monto, el comercio y la nota. ¿Sigues?"
+    "firstShared": "Esto va a {name}. {who}: va a ver el monto, el comercio y la nota. ¿Sigues?",
+    "backToPersonal": "Ahora es solo tuyo. {names} ya lo había visto.",
+    "chooseCategories": "Listo. Ahora elige qué categorías compartir."
   },
   "budgets": {
     "title": "Sobres",

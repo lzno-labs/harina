@@ -3,7 +3,7 @@ import { applyI18n, loadLocale, region, t } from "./i18n.js";
 import { formatMoney, minorToInput, parseAmount } from "./money.js";
 import { createPasskey, getPasskey, supported } from "./webauthn.js";
 import qrcode from "./vendor/qrcode-generator-2.0.4.js";
-import { aporteLines, budgetStatus, calibrate, cardCycle, chargedTo, contributions, copyPlan, decide, detectRecurring, fixedId, liveStats, loanProjection, merchantKey, planStatus, potAccounts, potBalance, projectMonth, reminderStatus, suggestSpace, trainCategoryModel, withChoices, yearlySetAside, yearlyStatus } from "./insights.js";
+import { aporteLines, budgetStatus, calibrate, cardCycle, chargedTo, contributions, copyPlan, decide, detectRecurring, fixedId, keyedBySpace, liveStats, loanProjection, merchantKey, movementSpace, planStatus, potAccounts, potBalance, projectMonth, reminderStatus, trainCategoryModel, uidOf, withChoices, yearlySetAside, yearlyStatus } from "./insights.js";
 
 const CURRENCIES = ["CRC", "USD"];
 const state = {
@@ -187,15 +187,13 @@ const liveTx = () => live(state.transactions);
 // ---------- decision model and recurring expenses (public/insights.js) ----------
 
 let insightsBy = {};
+let brainCache = null;
 
-/** Model, calibration and recurring list of the space in view, rebuilt only when the data changes. */
+/** Recurring list and live stats of the space in view, rebuilt only when the data changes. */
 function insights() {
   if (insightsBy[state.space]) return insightsBy[state.space];
   const txs = [...state.transactions.values()];
-  const active = new Set(live(state.categories).map((c) => c.id));
   const out = {
-    model: trainCategoryModel(txs, active),
-    calibration: calibrate(txs, active),
     // With the person's answer: only "yes" counts as fixed (docs/design/fixed-charge-confirmation.md).
     recurring: withChoices(detectRecurring(txs, new Date()), [...state.fixed_choices.values()]),
     stats: liveStats(txs),
@@ -204,17 +202,37 @@ function insights() {
   return out;
 }
 
-/** The model's answer for a payment: band, best category and the categories ranked by probability. */
-function categoryDecision(tx) {
-  const { model, calibration } = insights();
-  const d = decide(model, calibration, tx);
-  const ranked = d.ranked.map((r) => state.categories.get(r.id)).filter((c) => c && !c.deleted);
-  const best = d.band === "ask" ? null : (state.categories.get(d.categoryId) ?? null);
-  return { ...d, best: best && !best.deleted ? best : null, rankedCategories: ranked };
+/**
+ * One decision model over every category the person has, personal and shared, keyed "<space>:<id>"
+ * (docs/design/shared-by-category.md). A shared category needs more confidence to be assigned alone.
+ */
+function brain() {
+  if (brainCache) return brainCache;
+  const txs = keyedBySpace([...state.all.transactions.values()]);
+  const cats = allLive("categories");
+  const active = new Set(cats.map((c) => uidOf(c.space_id, c.id)));
+  const shared = new Set(cats.filter((c) => isSharedSpace(c.space_id)).map((c) => uidOf(c.space_id, c.id)));
+  brainCache = { model: trainCategoryModel(txs, active), calibration: calibrate(txs, active), shared };
+  return brainCache;
 }
 
-function suggestCategory(merchant) {
-  return categoryDecision({ merchant, card: null, amount_minor: null, currency: null }).best;
+/**
+ * The model's answer for a payment: band, best category and the categories ranked by probability.
+ * `spaces`, when given, limits the answer to those spaces' categories.
+ */
+function categoryDecision(tx, spaces = null) {
+  const { model, calibration, shared } = brain();
+  const d = decide(model, calibration, tx, shared);
+  const pick = (uid) => {
+    const c = uid ? state.all.categories.get(uid) : null;
+    return c && !c.deleted && (!spaces || spaces.has(c.space_id)) ? c : null;
+  };
+  const best = d.band === "ask" ? null : pick(d.categoryId);
+  return { ...d, best, rankedCategories: d.ranked.map((r) => pick(r.id)).filter(Boolean) };
+}
+
+function suggestCategory(merchant, spaces = null) {
+  return categoryDecision({ merchant, card: null, amount_minor: null, currency: null }, spaces).best;
 }
 
 /** How a category was set: kept automatic only if it did not change; a changed automatic one is a correction. */
@@ -319,6 +337,7 @@ function rebuild() {
   for (const sp of state.spaces) bySpace[sp.id] = emptyMaps();
   for (const e of ENTITIES) for (const r of state.all[e].values()) bySpace[r.space_id]?.[e].set(r.id, r);
   insightsBy = {};
+  brainCache = null;
   useSpace(bySpace[state.space] ? state.space : personalId(), true);
 }
 
@@ -385,38 +404,49 @@ async function save(entity, record) {
   applyRecords(r.records);
 }
 
-/**
- * Moves a movement or an account to another space: a tombstone here, the same row there. A
- * movement keeps its category (the same one there, or a copy) and its card (docs/adr/0009-money-across-spaces.md).
- */
+/** Moves an account to another space: a tombstone here, the same row there. */
 async function moveTo(entity, record, spaceId) {
   const now = Date.now();
-  const target = { ...record, space_id: spaceId, updated_at: now, deleted: false };
-  const changes = { [entity]: [{ ...record, deleted: true, updated_at: now }, target] };
-  if (entity === "transactions") {
-    const cat = record.category_id ? state.all.categories.get(`${record.space_id}:${record.category_id}`) : null;
-    target.category_id = null;
-    if (cat && !cat.deleted) {
-      const there = allLive("categories", spaceId);
-      const same = there.find((c) => c.id === cat.id) ?? there.find((c) => merchantKey(categoryName(c)) === merchantKey(categoryName(cat)));
-      if (same) target.category_id = same.id;
-      else {
-        const { seq: _s, created_by: _b, ...copy } = cat;
-        changes.categories = [{ ...copy, space_id: spaceId, updated_at: now, deleted: false }];
-        target.category_id = cat.id;
-      }
-    }
-    // The card stays, pointing to the space it belongs to.
-    const from = record.account_space_id || record.space_id;
-    const acc = record.account_id ? state.all.accounts.get(`${from}:${record.account_id}`) : null;
-    if (acc && !acc.deleted) target.account_space_id = from === spaceId ? null : from;
-    else Object.assign(target, { account_id: null, account_space_id: null });
-  }
+  const changes = { [entity]: [{ ...record, deleted: true, updated_at: now }, { ...record, space_id: spaceId, updated_at: now, deleted: false }] };
   const r = await api("/api/sync", { method: "POST", body: { changes } });
   applyRecords(r.records);
 }
 
 const spaceName = (sp) => (sp?.kind === "personal" ? t("spaces.personal") : (sp?.name ?? ""));
+const isSharedSpace = (id) => spaceOf(id)?.kind === "shared";
+/** The other members of a space, by name. */
+const othersIn = (sp) => new Intl.ListFormat(region, { type: "conjunction" }).format((sp?.members ?? []).filter((m) => !m.me).map((m) => m.name ?? t("spaces.someone")));
+
+/** «Compartidas con Ana», or «Compartidas en Casa» while nobody else is in it. */
+function sharedTitle(sp) {
+  const others = othersIn(sp);
+  return others ? t("categories.sharedWith", { names: others }) : t("categories.sharedIn", { name: spaceName(sp) });
+}
+
+/**
+ * The categories to pick from, in sections: the person's own first, then each shared space's
+ * (docs/design/shared-by-category.md). With `only`, just that space's.
+ */
+function categorySections(only = null) {
+  const byName = (a, b) => categoryName(a).localeCompare(categoryName(b), region);
+  const list = only ? [spaceOf(only)].filter(Boolean) : [...state.spaces].sort((a, b) => (a.kind === "personal" ? -1 : b.kind === "personal" ? 1 : 0));
+  return list
+    .map((sp) => ({ title: multi() && sp.kind === "shared" ? sharedTitle(sp) : multi() && !only ? t("categories.yours") : null, shared: sp.kind === "shared", cats: allLive("categories", sp.id).sort(byName) }))
+    .filter((x) => x.cats.length);
+}
+
+/**
+ * Saves a movement where it lives now: in its space, or, when its pot, card or category took it to
+ * another one, as a tombstone there and the same row here (docs/design/shared-by-category.md).
+ */
+async function saveMovement(old, row) {
+  const now = Date.now();
+  const moved = old && old.space_id !== row.space_id;
+  const changes = { transactions: [...(moved ? [{ ...old, deleted: true, updated_at: now }] : []), { ...row, deleted: false, updated_at: now }] };
+  const r = await api("/api/sync", { method: "POST", body: { changes } });
+  applyRecords(r.records);
+  if (moved && isSharedSpace(old.space_id) && !isSharedSpace(row.space_id)) toast(t("spaces.backToPersonal", { names: othersIn(spaceOf(old.space_id)) }));
+}
 const currentSpace = () => spaceOf(state.space);
 const multi = () => state.spaces.length > 1;
 
@@ -1472,14 +1502,12 @@ function viewMovements() {
 // ---------- composer ----------
 
 /**
- * A new movement goes to «Personal» or a shared space (docs/design/one-view.md): the space where its
- * merchant went last time, until the person picks one. The form is drawn in that space.
+ * docs/design/shared-by-category.md: there is no «where does it go». A movement lives where its pot,
+ * a shared card or its category is (movementSpace). The form shows every category, card and pot,
+ * the shared ones in their own section.
  */
 function viewForm(existing) {
-  if (existing || !multi() || state.only) return viewFormIn(existing);
-  const pre = state.prefill ?? {};
-  const target = state.formSpace ?? suggestSpace(allLive("transactions"), pre.merchant) ?? state.space;
-  return withSpace(spaceOf(target) ? target : state.space, () => viewFormIn(null));
+  return viewFormIn(existing);
 }
 
 /** Who sees what is saved here, and the first time something goes into a shared space, a reminder. */
@@ -1492,16 +1520,41 @@ function sharedOnce(spaceId) {
   return ok;
 }
 
+/** The space a movement can not leave: someone else's shared movement (only who paid it can take it out). */
+function lockedSpace(tx) {
+  if (!tx || !isSharedSpace(tx.space_id)) return null;
+  const mine = tx.created_by === meId() || (tx.account_space_id && tx.account_space_id === personalId());
+  return mine ? null : tx.space_id;
+}
+
 function viewFormIn(existing) {
   const pre = existing ? null : state.prefill;
   state.prefill = null;
   const { amountText: _typed, ...given } = pre ?? {};
+  const home = state.only ?? personalId();
   const tx = existing ?? { id: crypto.randomUUID(), kind: "expense", currency: state.currency || "CRC", source: "manual", occurred_at: new Date().toISOString(), ...given };
-  const st = { kind: tx.kind, currency: tx.currency, category: tx.category_id ?? null, account: tx.account_id ?? null, accountSpace: tx.account_space_id || state.space, pot: tx.pot_id ?? null, potAccount: tx.pot_account_id ?? null };
+  const at = existing?.space_id ?? home;
+  const ref = (space, id) => (id ? { space, id } : null);
+  const st = {
+    kind: tx.kind,
+    currency: tx.currency,
+    category: ref(at, tx.category_id),
+    account: ref(tx.account_space_id || at, tx.account_id),
+    pot: ref(at, tx.pot_id),
+    potAccount: tx.pot_account_id ?? null,
+  };
+  const locked = lockedSpace(existing);
+  // A pot or a shared card fixes the space; then only that space's categories fit.
+  const fixed = () => locked ?? st.pot?.space ?? (st.account && isSharedSpace(st.account.space) ? st.account.space : null);
+  const where = () =>
+    locked ?? movementSpace({ pot: st.pot?.space, account: st.account?.space, category: st.category?.space, current: existing ? at : home }, isSharedSpace);
+  const potRow = () => (st.pot ? state.all.pots.get(`${st.pot.space}:${st.pot.id}`) : null);
+
   // With a pot in several accounts, which of them the money comes from (docs/design/pot-accounts.md).
   const potAccountField = h("label", { class: "field", hidden: true });
   const syncPotAccount = () => {
-    const sel = st.pot && state.pots.get(st.pot) ? potAccountSelect(state.pots.get(st.pot), st.potAccount) : null;
+    const p = potRow();
+    const sel = p ? potAccountSelect(p, st.potAccount) : null;
     if (sel) {
       st.potAccount = sel.value;
       sel.addEventListener("change", () => (st.potAccount = sel.value));
@@ -1547,13 +1600,30 @@ function viewFormIn(existing) {
   const note = h("input", { class: "input", value: tx.note ?? "", "aria-label": t("form.note") });
   const date = h("input", { class: "input", type: "date", value: dateInputValue(tx.occurred_at), required: true, "aria-label": t("form.date") });
 
-  const catGrid = h("div", { class: "cat-grid", role: "group", "aria-label": t("form.category") });
+  // «Solo tú» or «Lo ve Ana», following what is picked.
+  const seen = h("small", { class: "muted who-sees" });
+  const drawSeen = () => {
+    seen.replaceChildren(...(multi() ? [isSharedSpace(where()) ? icon("users") : null, whoSees(spaceOf(where()))].filter(Boolean) : []));
+  };
+
+  const catGrid = h("div", { class: "cat-sections", role: "group", "aria-label": t("form.category") });
+  const same = (a, b) => Boolean(a && b && a.space === b.space && a.id === b.id);
+  // When a pot or a shared card fixes the space, a category of another space becomes the one with its name there.
+  const fitCategory = () => {
+    const f = fixed();
+    if (!st.category || !f || st.category.space === f) return;
+    const old = state.all.categories.get(`${st.category.space}:${st.category.id}`);
+    const twin = old && allLive("categories", f).find((c) => merchantKey(categoryName(c)) === merchantKey(categoryName(old)));
+    st.category = twin ? { space: f, id: twin.id } : null;
+    st.auto = false;
+  };
   // A new expense whose merchant the history is sure about gets that category selected (✨, automatic).
   const preselect = () => {
     if (existing || st.kind !== "expense" || (st.category && !st.auto)) return;
-    const d = categoryDecision({ merchant: merchant.value, card: null, amount_minor: null, currency: st.currency });
+    const f = fixed();
+    const d = categoryDecision({ merchant: merchant.value, card: null, amount_minor: null, currency: st.currency }, f ? new Set([f]) : null);
     if (d.band === "act" && d.best) {
-      st.category = d.best.id;
+      st.category = { space: d.best.space_id, id: d.best.id };
       st.auto = true;
     } else if (st.auto) {
       st.category = null;
@@ -1561,84 +1631,95 @@ function viewFormIn(existing) {
     }
   };
   const drawCats = () => {
+    fitCategory();
     preselect();
-    const sug = !st.category ? suggestCategory(merchant.value) : null;
-    const cats = live(state.categories).sort((a, b) => categoryName(a).localeCompare(categoryName(b), region));
-    catGrid.replaceChildren(
-      ...cats.map((c) =>
-        h(
-          "button",
-          {
-            type: "button",
-            class: "cat-opt",
-            "aria-pressed": String(st.category === c.id),
-            onclick: () => {
-              st.category = st.category === c.id && !st.auto ? null : c.id;
-              st.auto = false;
-              drawCats();
-            },
+    const f = fixed();
+    const sug = !st.category ? suggestCategory(merchant.value, f ? new Set([f]) : null) : null;
+    const opt = (c) => {
+      const me = { space: c.space_id, id: c.id };
+      return h(
+        "button",
+        {
+          type: "button",
+          class: "cat-opt",
+          "aria-pressed": String(same(st.category, me)),
+          onclick: () => {
+            st.category = same(st.category, me) && !st.auto ? null : me;
+            st.auto = false;
+            drawCats();
           },
-          sug?.id === c.id || (st.auto && st.category === c.id) ? h("span", { class: "spark" }, icon("spark"), t("form.suggestedShort")) : null,
-          tile(c),
-          categoryName(c),
-        ),
+        },
+        (sug && sug.space_id === c.space_id && sug.id === c.id) || (st.auto && same(st.category, me)) ? h("span", { class: "spark" }, icon("spark"), t("form.suggestedShort")) : null,
+        tile(c),
+        categoryName(c),
+      );
+    };
+    catGrid.replaceChildren(
+      ...categorySections(f).map(({ title, shared, cats }) =>
+        h("div", { class: "cat-section" },
+          title ? h("p", { class: "eyebrow" }, shared ? icon("users") : null, title) : null,
+          h("div", { class: "cat-grid" }, cats.map(opt))),
       ),
     );
+    drawSeen();
   };
   merchant.addEventListener("input", drawCats);
-  drawCats();
 
-  // Personal or a shared space, for a new movement (docs/design/one-view.md). Switching redraws the
-  // form in the other space with what was typed; the space a merchant went to last time is the default.
-  const redrawIn = (id, picked) => {
-    state.prefill = { ...(pre ?? {}), kind: st.kind, currency: st.currency, merchant: merchant.value, note: note.value, occurred_at: tx.occurred_at, amountText: amount.value };
-    if (picked) state.formSpace = id;
-    viewForm();
-  };
-  const spaceSeg = !existing && multi() && !state.only
-    ? h("div", { class: "field" },
-        h("div", { class: "seg spaces", role: "group", "aria-label": t("spaces.where") },
-          state.spaces.map((sp) => h("button", { type: "button", "aria-pressed": String(sp.id === state.space), onclick: () => sp.id !== state.space && redrawIn(sp.id, true) },
-            sp.kind === "shared" ? icon("users") : null, spaceName(sp)))),
-        h("small", { class: "muted", text: whoSees(currentSpace()) }))
-    : null;
-  if (spaceSeg) {
-    merchant.addEventListener("change", () => {
-      const guess = suggestSpace(allLive("transactions"), merchant.value);
-      if (!state.formSpace && guess && guess !== state.space && spaceOf(guess)) redrawIn(guess, false);
-    });
-  }
-
-  // In a shared space the person's own cards are offered too (docs/adr/0009-money-across-spaces.md).
-  const own = currentSpace()?.kind === "shared" ? allLive("accounts", personalId()).map((a) => ({ a, space: personalId(), own: true })) : [];
-  const accounts = [...live(state.accounts).map((a) => ({ a, space: state.space, own: false })), ...own];
-  const foreign = st.account && !accounts.some((x) => x.a.id === st.account && x.space === st.accountSpace) ? accountLabel(tx) : null;
-  const accChips = accounts.length || foreign
-    ? h(
-        "div",
-        { class: "chips", role: "group", "aria-label": t("form.account") },
-        foreign ? h("button", { type: "button", class: "chip", "aria-pressed": "true", disabled: true }, icon("card"), foreign) : null,
-        accounts.map(({ a, space, own: mine }) =>
-          h(
-            "button",
-            {
-              type: "button",
-              class: "chip",
-              title: mine ? t("form.yourCardHint") : null,
-              "aria-pressed": String(st.account === a.id && st.accountSpace === space),
-              onclick: (e) => {
-                const on = !(st.account === a.id && st.accountSpace === space);
-                st.account = on ? a.id : null;
-                st.accountSpace = on ? space : state.space;
-                for (const b of e.currentTarget.parentNode.children) b.setAttribute("aria-pressed", String(b === e.currentTarget && on));
+  // Cards and pots of every space; a shared one shows the two people icon.
+  const accField = h("div", { class: "field" });
+  const potField = h("div", {});
+  const drawMoney = () => {
+    const f = locked ?? st.pot?.space ?? null;
+    const accounts = state.spaces
+      .filter((sp) => !f || sp.id === f || sp.id === personalId())
+      .flatMap((sp) => allLive("accounts", sp.id).map((a) => ({ a, space: sp.id })));
+    const foreign = st.account && !accounts.some((x) => same(st.account, { space: x.space, id: x.a.id })) ? accountLabel(tx) : null;
+    accField.replaceChildren(
+      ...(accounts.length || foreign
+        ? [
+            h("span", { text: t("form.account") }),
+            h("div", { class: "chips", role: "group", "aria-label": t("form.account") },
+              foreign ? h("button", { type: "button", class: "chip", "aria-pressed": "true", disabled: true }, icon("card"), foreign) : null,
+              accounts.map(({ a, space }) =>
+                h("button", {
+                  type: "button",
+                  class: "chip",
+                  "aria-pressed": String(same(st.account, { space, id: a.id })),
+                  onclick: () => {
+                    st.account = same(st.account, { space, id: a.id }) ? null : { space, id: a.id };
+                    drawMoney();
+                    drawCats();
+                  },
+                }, icon(isSharedSpace(space) ? "users" : "card"), a.name),
+              )),
+          ]
+        : []),
+    );
+    accField.hidden = !(accounts.length || foreign);
+    const g = locked ?? (st.account && isSharedSpace(st.account.space) ? st.account.space : null);
+    const pots = state.spaces.filter((sp) => !g || sp.id === g).flatMap((sp) => allLive("pots", sp.id));
+    potField.replaceChildren(
+      ...(pots.length && (st.kind === "expense" || st.pot)
+        ? [
+            h("label", { class: "field" }, h("span", { text: t("pots.payWith") }),
+              h("select", {
+                class: "input",
+                onchange: (e) => {
+                  const p = pots.find((x) => `${x.space_id}:${x.id}` === e.target.value);
+                  st.pot = p ? { space: p.space_id, id: p.id } : null;
+                  syncPotAccount();
+                  drawMoney();
+                  drawCats();
+                },
               },
-            },
-            icon("card"),
-            mine ? t("form.yourCard", { name: a.name }) : a.name,
-          ),
-        ),
-      )
-    : null;
+              h("option", { value: "", text: t("pots.notFromSavings") }),
+              pots.map((p) => h("option", { value: `${p.space_id}:${p.id}`, selected: same(st.pot, { space: p.space_id, id: p.id }), text: isSharedSpace(p.space_id) ? `${p.name} · ${spaceName(spaceOf(p.space_id))}` : p.name })))),
+          ]
+        : []),
+    );
+  };
+  drawMoney();
+  drawCats();
 
   const saveBtn = h("button", { class: "btn primary" }, icon("check"), h("span", { text: t(st.kind === "income" ? "form.saveIncome" : "form.saveExpense") }));
 
@@ -1656,20 +1737,23 @@ function viewFormIn(existing) {
         const day = date.value.split("-").map(Number);
         const old = new Date(tx.occurred_at);
         const when = new Date(day[0], day[1] - 1, day[2], old.getHours(), old.getMinutes());
-        if (!existing && !sharedOnce(state.space)) return;
+        const space = where();
+        if (space !== tx.space_id && !sharedOnce(space)) return;
+        const withPot = st.kind === "expense" || st.kind === "saving" || st.kind === "withdrawal";
+        const p = withPot ? potRow() : null;
         guarded(async () => {
-          state.formSpace = null;
-          await save("transactions", {
+          await saveMovement(existing, {
             ...tx,
+            space_id: space,
             kind: st.kind,
             amount_minor: minor,
             currency: st.currency,
-            category_id: st.category,
-            category_auto: !existing && st.auto && st.category ? 1 : categoryAutoAfter(tx, st.category),
-            account_id: st.account,
-            account_space_id: st.account && st.accountSpace !== state.space ? st.accountSpace : null,
-            pot_id: st.kind === "expense" || st.kind === "saving" || st.kind === "withdrawal" ? st.pot : null,
-            pot_account_id: (st.kind === "expense" || st.kind === "saving" || st.kind === "withdrawal") && st.pot && state.pots.get(st.pot) ? potAccountFor(state.pots.get(st.pot), st.potAccount) : null,
+            category_id: st.category?.space === space ? st.category.id : null,
+            category_auto: !existing && st.auto && st.category ? 1 : categoryAutoAfter(tx, st.category?.id ?? null),
+            account_id: st.account?.id ?? null,
+            account_space_id: st.account && st.account.space !== space ? st.account.space : null,
+            pot_id: p ? p.id : null,
+            pot_account_id: p ? potAccountFor(p, st.potAccount) : null,
             merchant: merchant.value,
             note: note.value,
             needs_review: false,
@@ -1684,18 +1768,12 @@ function viewFormIn(existing) {
       },
     },
     h("section", { class: "card" },
-      spaceSeg,
       h("div", { class: "seg", role: "group", "aria-label": t("form.kind") }, kindBtns),
-      h("div", { class: "amount-box" }, curBtn, amount, tx.raw_amount ? h("p", { class: "eyebrow", text: t("review.rawAmount", { raw: tx.raw_amount }) }) : null),
+      h("div", { class: "amount-box" }, curBtn, amount, tx.raw_amount ? h("p", { class: "eyebrow", text: t("review.rawAmount", { raw: tx.raw_amount }) }) : null, seen),
       h("label", { class: "field" }, h("span", { text: t("form.merchant") }), merchant),
       h("div", { class: "field" }, h("span", { text: t("form.category") }), catGrid),
-      accChips ? h("div", { class: "field" }, h("span", { text: t("form.account") }), accChips) : null,
-      live(state.pots).length && (st.kind === "expense" || st.pot)
-        ? h("label", { class: "field" }, h("span", { text: t("pots.payWith") }),
-            h("select", { class: "input", onchange: (e) => ((st.pot = e.target.value || null), syncPotAccount()) },
-              h("option", { value: "", text: t("pots.notFromSavings") }),
-              live(state.pots).map((p) => h("option", { value: p.id, selected: p.id === st.pot, text: p.name }))))
-        : null,
+      accField,
+      potField,
       potAccountField,
       h("div", { class: "two" }, h("label", { class: "field" }, h("span", { text: t("form.date") }), date), h("label", { class: "field" }, h("span", { text: t("form.note") }), note)),
       h("div", { class: "actions-row" },
@@ -1713,27 +1791,6 @@ function viewFormIn(existing) {
             }, icon("trash"), t("form.delete"))
           : null,
       ),
-      existing && state.spaces.length > 1
-        ? h("label", { class: "field move-field" },
-            h("span", {}, icon("move"), t("spaces.moveTo")),
-            h(
-              "select",
-              {
-                class: "input",
-                onchange: (e) =>
-                  e.target.value &&
-                  (sharedOnce(e.target.value) || ((e.target.value = ""), false)) &&
-                  guarded(async () => {
-                    await moveTo("transactions", tx, e.target.value);
-                    toast(t("spaces.moved", { name: spaceName(state.spaces.find((sp) => sp.id === e.target.value)) }));
-                    location.hash = state.back;
-                  }),
-              },
-              h("option", { value: "", text: spaceName(currentSpace()) }),
-              state.spaces.filter((sp) => sp.id !== tx.space_id).map((sp) => h("option", { value: sp.id, text: spaceName(sp) })),
-            ),
-          )
-        : null,
     ),
   );
   render(h("div", { class: "page-head composer" }, h("h1", { text: t(existing ? "form.titleEdit" : "form.titleNew") })), form);
@@ -1748,9 +1805,13 @@ function viewReview() {
     .sort((a, b) => b.occurred_at.localeCompare(a.occurred_at));
   // Each movement is drawn in its space, with that space's categories.
   const card = (tx) => withSpace(tx.space_id, () => cardIn(tx));
+  // docs/design/shared-by-category.md: any category, unless its pot, a shared card or someone
+  // else's shared movement fixes the space; picking a category of another space moves it there.
   const cardIn = (tx) => {
-    const cats = live(state.categories).sort((a, b) => categoryName(a).localeCompare(categoryName(b), region));
-    const d = categoryDecision(tx);
+    const cardSpace = tx.account_id ? tx.account_space_id || tx.space_id : null;
+    const fixed = lockedSpace(tx) ?? (tx.pot_id ? tx.space_id : null) ?? (cardSpace && isSharedSpace(cardSpace) ? cardSpace : null);
+    const cats = categorySections(fixed).flatMap((x) => x.cats);
+    const d = categoryDecision(tx, fixed ? new Set([fixed]) : null);
     const sug = !tx.needs_review ? d.best : null;
     // Most likely first (the model's ranking), then the rest alphabetically.
     const options = [...d.rankedCategories, ...cats.filter((c) => !d.rankedCategories.includes(c))];
@@ -1775,17 +1836,27 @@ function viewReview() {
               h(
                 "button",
                 {
-                  class: `chip ${sug?.id === c.id ? "suggest" : ""}`,
-                  onclick: () =>
+                  class: `chip ${sug === c ? "suggest" : ""}`,
+                  onclick: () => {
+                    const space = fixed ?? c.space_id;
+                    if (space !== tx.space_id && !sharedOnce(space)) return;
                     guarded(async () => {
-                      await save("transactions", { ...tx, category_id: c.id, category_auto: categoryAutoAfter(tx, c.id) });
+                      await saveMovement(tx, {
+                        ...tx,
+                        space_id: space,
+                        category_id: c.id,
+                        category_auto: categoryAutoAfter(tx, c.id),
+                        account_space_id: cardSpace && cardSpace !== space ? cardSpace : null,
+                      });
                       toast(t("form.saved"));
                       viewReview();
                       refreshBadge();
-                    }),
+                    });
+                  },
                 },
-                sug?.id === c.id ? icon("spark") : h("span", { class: "e", text: look(c).glyph }),
+                sug === c ? icon("spark") : h("span", { class: "e", text: look(c).glyph }),
                 categoryName(c),
+                multi() && isSharedSpace(c.space_id) ? icon("users") : null,
               ),
             ),
           ),
@@ -1878,6 +1949,81 @@ function suggestionsBox(onchange) {
       ),
     ),
   );
+}
+
+/** Common categories to share in a new shared space (docs/design/shared-by-category.md). */
+const SHARED_SUGGESTIONS = ["groceries", "home", "utilities", "pets"];
+
+function sharedSuggestions(sp, onchange) {
+  const have = allLive("categories", sp.id);
+  const missing = SHARED_SUGGESTIONS.filter((k) => !have.some((c) => c.key === k || c.id === `default-${k}` || merchantKey(categoryName(c)) === merchantKey(t(`categories.default.${k}`))));
+  if (!missing.length) return null;
+  return h("div", {},
+    h("p", { class: "group-title", text: t("categories.suggestions") }),
+    h("div", { class: "chips wrap" },
+      missing.map((k) =>
+        h("button", {
+          class: "chip",
+          onclick: () =>
+            withSpace(sp.id, () =>
+              guarded(async () => {
+                const old = state.categories.get(`default-${k}`);
+                await save("categories", { ...(old ?? {}), id: `default-${k}`, key: k, name: null, icon: null, color: null, deleted: false });
+                onchange();
+              })),
+        }, h("span", { class: "e", text: CATALOG_BY_KEY[k].glyph }), t(`categories.default.${k}`), icon("plus")))));
+}
+
+/**
+ * Shares one of the person's categories: a new shared one with the same name and look (the default,
+ * decided by the owner on 2026-12-11), or this one with its past expenses.
+ */
+function shareSheet(c, onchange) {
+  const shared = sharedSpaces();
+  let to = shared[0]?.id;
+  const count = allLive("transactions", personalId()).filter((x) => x.category_id === c.id && !x.pot_id).length;
+  const option = (value, label, hint, checked) =>
+    h("label", { class: "choice" },
+      h("input", { type: "radio", name: "share-how", value, checked }),
+      h("div", {}, h("b", { text: label }), h("small", { class: "muted", text: hint })));
+  const who = () => othersIn(spaceOf(to)) || spaceName(spaceOf(to));
+  const options = h("div", { class: "field" });
+  const drawOptions = () =>
+    options.replaceChildren(
+      option("new", t("categories.shareNew", { name: categoryName(c) }), t("categories.shareNewHint", { names: who() }), true),
+      count
+        ? option("history", t(count === 1 ? "categories.shareHistoryOne" : "categories.shareHistory", { name: categoryName(c), count }), t("categories.shareHistoryHint", { names: who() }), false)
+        : null,
+    );
+  drawOptions();
+  const dialog = h("dialog", { class: "sheet" },
+    h("form", {
+      method: "dialog",
+      onsubmit: (e) => {
+        e.preventDefault();
+        const history = new FormData(e.currentTarget).get("share-how") === "history";
+        guarded(async () => {
+          await api(`/api/categories/${encodeURIComponent(c.id)}/share`, { method: "POST", body: { to, history } });
+          await loadAll();
+          toast(t("categories.sharedDone", { names: who() }));
+          dialog.close();
+          onchange();
+        });
+      },
+    },
+      h("div", { class: "sheet-head" }, tile(c, "tile big-tile"), h("h2", { text: t("categories.shareTitle", { name: categoryName(c) }) })),
+      shared.length > 1
+        ? h("label", { class: "field" }, h("span", { text: t("categories.shareWhere") }),
+            h("select", { class: "input", onchange: (e) => ((to = e.target.value), drawOptions()) },
+              shared.map((sp) => h("option", { value: sp.id, text: spaceName(sp) }))))
+        : null,
+      options,
+      h("div", { class: "actions-row" },
+        h("button", { class: "btn primary" }, icon("users"), t("categories.share")),
+        h("button", { type: "button", class: "btn ghost", text: t("app.cancel"), onclick: () => dialog.close() }))));
+  dialog.addEventListener("close", () => dialog.remove());
+  document.body.append(dialog);
+  dialog.showModal();
 }
 
 /** Modal editor: name, emoji and color, with a live preview. `c` null creates a category. */
@@ -2014,7 +2160,8 @@ function connectionsGroup(connections, onchange) {
 
 /** What the decision model learned, in numbers (it acts on the iPhone, where payments arrive). */
 function autoCategoryGroup() {
-  const { calibration, stats } = insights();
+  const { calibration } = brain();
+  const { stats } = insights();
   const pct = (x) => (x === null || x === undefined ? t("auto.na") : fmtPct(x));
   const rows = [
     [t("auto.history"), calibration.cases ? t("auto.historyValue", { pct: pct(calibration.accuracy), cases: calibration.cases }) : t("auto.learning")],
@@ -2097,9 +2244,11 @@ function spacesGroup(onchange) {
       ),
       inviteBox,
       h("form", { class: "row inline-form", onsubmit: (e) => (e.preventDefault(), guarded(async () => {
-        const r = await api("/api/spaces", { method: "POST", body: { name: newSpace.value } });
+        await api("/api/spaces", { method: "POST", body: { name: newSpace.value } });
         await loadAll();
-        location.hash = `#/s/${r.id}/`;
+        // A new shared space starts without categories: the next step is choosing which to share.
+        toast(t("spaces.chooseCategories"));
+        location.hash = "#/ajustes/categorias";
       })) }, newSpace, h("button", { class: "btn" }, icon("plus"), t("spaces.create"))),
       h("form", { class: "row inline-form", onsubmit: (e) => (e.preventDefault(), joinSpace(joinCode.value)) }, joinCode, h("button", { class: "btn", text: t("spaces.join") })),
     ),
@@ -2921,25 +3070,49 @@ async function viewSettings(page = null) {
   if (page === "espacios") return sub("spaces.title", spacesGroup(rerender));
   // docs/design/one-view.md: categories and cards are per space, one section each.
   const perSpace = (fn) => (state.only || !multi() ? fn() : state.spaces.map((sp) => withSpace(sp.id, fn)));
+  // docs/design/shared-by-category.md: one list; each of the person's categories can be shared, and
+  // each shared space lists the categories it shares.
   if (page === "categorias") {
-    return sub("categories.title", perSpace(() => [
-        h("p", { class: "group-title", text: state.spaces.length > 1 ? `${t("categories.title")} · ${spaceName(currentSpace())}` : t("categories.title") }),
-        h(
-          "div",
-          { class: "group" },
-          live(state.categories)
-            .sort((a, b) => categoryName(a).localeCompare(categoryName(b), region))
-            .map((c) =>
-              h("button", { class: "row row-btn", onclick: () => editCategory(c, rerender) },
-                tile(c, "tile sm"),
-                h("div", { class: "grow" }, h("b", { text: categoryName(c) })),
-                h("span", { class: "go" }, icon("edit")),
-              ),
-            ),
-          h("div", { class: "row" }, h("button", { class: "btn block", onclick: () => editCategory(null, rerender) }, icon("plus"), t("categories.add"))),
-        ),
+    const byName = (a, b) => categoryName(a).localeCompare(categoryName(b), region);
+    const shared = sharedSpaces();
+    const twin = (c, spId) => allLive("categories", spId).find((x) => x.id === c.id || merchantKey(categoryName(x)) === merchantKey(categoryName(c)));
+    const catRow = (c, toggle) =>
+      h("div", { class: "row cat-row" },
+        h("button", { class: "row-btn", onclick: () => withSpace(c.space_id, () => editCategory(c, rerender)) },
+          tile(c, "tile sm"), h("div", { class: "grow" }, h("b", { text: categoryName(c) })), h("span", { class: "go" }, icon("edit"))),
+        toggle);
+    const shareSwitch = (c) => {
+      if (!shared.length) return null;
+      const on = shared.some((sp) => twin(c, sp.id));
+      return h("input", {
+        type: "checkbox",
+        class: "switch",
+        checked: on,
+        disabled: on,
+        title: on ? t("categories.alsoShared") : t("categories.shareTitle", { name: categoryName(c) }),
+        "aria-label": shared.length === 1 ? sharedTitle(shared[0]) : t("categories.shareTitle", { name: categoryName(c) }),
+        onchange: (e) => {
+          e.target.checked = false;
+          shareSheet(c, rerender);
+        },
+      });
+    };
+    return sub("categories.title",
+      withSpace(personalId(), () => [
+        shared.length ? h("p", { class: "group-title", text: t("categories.yours") }) : null,
+        h("div", { class: "group" },
+          live(state.categories).sort(byName).map((c) => catRow(c, shareSwitch(c))),
+          h("div", { class: "row" }, h("button", { class: "btn block", onclick: () => editCategory(null, rerender) }, icon("plus"), t("categories.add")))),
         suggestionsBox(rerender),
-    ]));
+      ]),
+      shared.map((sp) => withSpace(sp.id, () => [
+        h("p", { class: "group-title" }, icon("users"), sharedTitle(sp)),
+        h("div", { class: "group" },
+          live(state.categories).length ? live(state.categories).sort(byName).map((c) => catRow(c, null)) : h("p", { class: "row muted", text: t("categories.sharedEmpty") }),
+          h("div", { class: "row" }, h("button", { class: "btn block", onclick: inSpaceOf(() => editCategory(null, rerender)) }, icon("plus"), t("categories.addShared")))),
+        sharedSuggestions(sp, rerender),
+      ])),
+    );
   }
   if (page === "tarjetas") {
     return sub("accounts.title", perSpace(() => [
@@ -3102,8 +3275,6 @@ function router() {
   const { hash, only } = route();
   state.only = only;
   useSpace(only ?? personalId());
-  // The space picked in the form lasts while the form is open (docs/design/one-view.md).
-  if (hash !== "#/nuevo") state.formSpace = null;
   const edit = hash.match(/^#\/editar\/(.+)$/);
   if (edit) {
     const tx = state.transactions.get(edit[1]);
