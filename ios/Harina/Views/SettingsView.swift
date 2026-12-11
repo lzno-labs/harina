@@ -48,18 +48,7 @@ struct SettingsView: View {
                 }
                 row("categories.title", "square.grid.2x2.fill", Theme.brandColors,
                     value: String(localized: "categories.count \(categories.count)")) {
-                    // One section per space: each space has its own categories (docs/design/one-view.md).
-                    ScrollView {
-                        VStack(alignment: .leading, spacing: 12) {
-                            ForEach(current.isEmpty ? Spaces.all : [current], id: \.self) { sp in
-                                if Spaces.multi { SpaceHeader(space: sp) }
-                                CategoriesGrid().environment(\.harinaSpace, sp)
-                            }
-                        }
-                        .padding(16)
-                    }
-                    .background(Theme.background)
-                    .navigationTitle("categories.title")
+                    CategoriesPage(spaces: current.isEmpty ? Spaces.all : [current])
                 }
                 row("accounts.title", "creditcard.fill", [Color(hex: 0x4C8DFF), Color(hex: 0x6A5CFF)],
                     value: "\(allAccounts.count)") { CardsView() }

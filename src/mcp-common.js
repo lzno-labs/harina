@@ -1,6 +1,6 @@
 // Shared helpers for the MCP tools (src/mcp.js and src/mcp-money.js): the person's data, names,
 // dates in the person's time zone, amounts as decimal text and tool results.
-import { merchantKey } from "../public/insights.js";
+import { merchantKey, movementSpace } from "../public/insights.js";
 import { parseAmount } from "../public/money.js";
 import { formatMinor } from "./export.js";
 import { lookup } from "./locales.js";
@@ -35,6 +35,9 @@ export async function loadData(db, who, extra = []) {
   const tables = [...BASE_TABLES, ...extra];
   const rows = await Promise.all(tables.map((table) => db.all(`SELECT * FROM ${table} WHERE deleted = 0 AND ${w}`, who.spaces)));
   const data = Object.fromEntries(tables.map((table, i) => [table, rows[i]]));
+  // Every category of every space, for movements (docs/design/shared-by-category.md); `categories`
+  // is one per id, for names.
+  data.allCategories = data.categories;
   data.categories = oneById(data.categories, who.personal);
   return data;
 }
@@ -62,6 +65,31 @@ const byIdOrName = (rows, value, nameOf) => {
 };
 
 export const findCategory = (categories, value) => byIdOrName(categories, value, categoryName);
+
+/** Whether a space of the person is shared. */
+export const sharedIn = (who) => (id) => who.list.some((s) => s.id === id && s.kind === "shared");
+
+/** A category's name for the assistant: a shared one says so, «Súper (compartida)». */
+export const categoryLabel = (c, who) => (c && sharedIn(who)(c.space_id) ? `${categoryName(c)} ${t("categories.sharedSuffix")}` : categoryName(c));
+
+/**
+ * A category by id or name across the person's spaces (docs/design/shared-by-category.md): in
+ * `prefer` first, then the personal space, then the shared ones. «Súper (compartida)» only
+ * matches a shared category.
+ */
+export function findCategoryIn(all, value, who, prefer = who.personal) {
+  if (typeof value !== "string") return null;
+  const suffix = t("categories.sharedSuffix");
+  const onlyShared = value.trim().toLowerCase().endsWith(suffix.toLowerCase());
+  const name = onlyShared ? value.trim().slice(0, -suffix.length) : value;
+  const rank = (c) => (c.space_id === prefer ? 0 : c.space_id === who.personal ? 1 : 2);
+  const pool = (onlyShared ? all.filter((c) => sharedIn(who)(c.space_id)) : all).toSorted((a, b) => rank(a) - rank(b));
+  return findCategory(pool, name);
+}
+
+/** The space a new movement lives in when the assistant does not name one: its pot's, shared card's or category's. */
+export const placeOf = (who, { pot, account, category }) =>
+  movementSpace({ pot: pot?.space_id ?? null, account: account?.space_id ?? null, category: category?.space_id ?? null, current: who.personal }, sharedIn(who));
 
 export function findAccount(accounts, value) {
   const found = byIdOrName(accounts, value, (a) => a.name);
@@ -98,7 +126,7 @@ export function findSpace(who, value) {
 export const spaceName = (s) => s.name ?? (s.kind === "personal" ? t("spaces.personal") : null);
 export const spaceOut = (s) => ({ id: s.id, name: spaceName(s), kind: s.kind });
 
-export const categoryError = (categories) => `${t("mcp.errors.category")} ${categories.map(categoryName).join(", ")}`;
+export const categoryError = (categories, who = null) => `${t("mcp.errors.category")} ${categories.map((c) => (who ? categoryLabel(c, who) : categoryName(c))).join(", ")}`;
 /** An account's name by id, from a list of accounts. */
 export const accountName = (accounts, id) => (id ? (accounts.find((a) => a.id === id)?.name ?? null) : null);
 

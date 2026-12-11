@@ -13,7 +13,9 @@ function fakeDecider(answer = { choice: "default-food", confidence: 0.93 }, inpu
       name: "fake",
       async decide(q) {
         asked.push(q);
-        return { answers: { category: { type: "choice", ...answer } }, inputTokens };
+        // Choices are "<space>:<id>": answer the one whose id is asked for.
+        const choice = Object.keys(q.questions.category.criteria).find((k) => k.endsWith(`:${answer.choice}`)) ?? answer.choice;
+        return { answers: { category: { type: "choice", ...answer, choice } }, inputTokens };
       },
     },
   };
@@ -64,7 +66,8 @@ test("it sends only the payment, the categories and recent merchant pairs, and r
     ] } },
   });
   const r = await (await ask(call, h)).json();
-  assert.deepEqual(r, { category_id: "default-food", confidence: 0.93 });
+  const { spaces } = await (await call("/api/spaces", { headers: h })).json();
+  assert.deepEqual(r, { category_id: "default-food", space_id: spaces[0].id, confidence: 0.93 });
   const q = asked[0];
   assert.match(q.state, /Musmanni Heredia/);
   assert.match(q.state, /Automercado: /);
@@ -72,7 +75,7 @@ test("it sends only the payment, the categories and recent merchant pairs, and r
   assert.doesNotMatch(q.state, /Uber/, "automatic categories are not examples");
   assert.doesNotMatch(q.state, /secret note|BAC Visa/);
   assert.equal(q.questions.category.type, "choice");
-  assert.ok(q.questions.category.criteria["default-food"]);
+  assert.equal(q.questions.category.criteria[`${spaces[0].id}:default-food`], "Comida");
 });
 
 test("an answer outside the person's categories is ignored", async () => {
@@ -80,7 +83,7 @@ test("an answer outside the person's categories is ignored", async () => {
   const { call, login } = await setup({}, { decider });
   const h = await login();
   await call("/api/decider/consent", { method: "POST", headers: h, body: { on: true } });
-  assert.deepEqual(await (await ask(call, h)).json(), { category_id: null, confidence: 0 });
+  assert.deepEqual(await (await ask(call, h)).json(), { category_id: null, space_id: null, confidence: 0 });
 });
 
 test("tokens are counted and the monthly cap stops the calls", async () => {

@@ -21,14 +21,14 @@ async function household() {
   return { ...ctx, ana, beto, casa: created.id, code };
 }
 
-test("a shared space starts with its own categories and both members see what either adds", async () => {
+test("a shared space starts without categories and both members see what either adds", async () => {
   const { call, ana, beto, casa } = await household();
   await call("/api/sync", { method: "POST", headers: beto.headers, body: { changes: { transactions: [tx({ space_id: casa })] } } });
   const pulled = await (await call("/api/sync?since=0", { headers: ana.headers })).json();
   const shared = pulled.records.transactions.filter((t) => t.space_id === casa);
   assert.equal(shared.length, 1);
   assert.equal(shared[0].created_by, beto.userId);
-  assert.equal(pulled.records.categories.filter((c) => c.space_id === casa).length, 7);
+  assert.equal(pulled.records.categories.filter((c) => c.space_id === casa).length, 0, "its members choose which categories to share");
   const casaInfo = pulled.spaces.find((s) => s.id === casa);
   assert.deepEqual(casaInfo.members.map((m) => [m.name, m.role]), [["Ana", "owner"], ["Beto", "member"]]);
 });
@@ -125,4 +125,47 @@ test("a shared movement can be paid with a member's own card; others keep it but
   await post(ana, tx({ id: "propio", account_id: "visa-ana", account_space_id: ana.personal }));
   const mine = await (await call("/api/sync?since=0", { headers: ana.headers })).json();
   assert.equal(mine.records.transactions.find((t) => t.id === "propio").account_space_id, null);
+});
+
+// ---------- sharing a category (docs/design/shared-by-category.md) ----------
+
+test("sharing a category creates a new shared one by default, and keeps the history private", async () => {
+  const { call, ana, beto, casa } = await household();
+  const mine = (over) => tx({ category_id: "default-groceries", account_id: "visa", ...over });
+  await call("/api/sync", { method: "POST", headers: ana.headers, body: { changes: { transactions: [mine({ id: "a1" }), mine({ id: "a2" })] } } });
+  const r = await call("/api/categories/default-groceries/share", { method: "POST", headers: ana.headers, body: {} });
+  assert.equal(r.status, 200);
+  assert.deepEqual(await r.json(), { space_id: casa, id: "default-groceries", moved: 0, kept: true });
+  const seen = await (await call("/api/sync?since=0", { headers: beto.headers })).json();
+  assert.deepEqual(seen.records.categories.filter((c) => c.space_id === casa).map((c) => c.key), ["groceries"]);
+  assert.equal(seen.records.transactions.length, 0, "the past stays with Ana");
+  // Sharing again finds the same category instead of a second one.
+  assert.equal((await (await call("/api/categories/default-groceries/share", { method: "POST", headers: ana.headers, body: {} })).json()).id, "default-groceries");
+});
+
+test("sharing a category with its history moves its movements, keeps the card and leaves pot ones", async () => {
+  const { call, ana, beto, casa } = await household();
+  const mine = (over) => tx({ category_id: "default-food", ...over });
+  await call("/api/sync", {
+    method: "POST",
+    headers: ana.headers,
+    body: { changes: { transactions: [mine({ id: "f1", account_id: "visa" }), mine({ id: "f2" })] } },
+  });
+  const r = await (await call("/api/categories/default-food/share", { method: "POST", headers: ana.headers, body: { to: casa, history: true } })).json();
+  assert.deepEqual(r, { space_id: casa, id: "default-food", moved: 2, kept: false });
+  const seen = await (await call("/api/sync?since=0", { headers: beto.headers })).json();
+  const moved = seen.records.transactions.filter((t) => t.space_id === casa && !t.deleted).sort((a, b) => (a.id < b.id ? -1 : 1));
+  assert.deepEqual(moved.map((t) => [t.id, t.category_id, t.created_by === ana.userId]), [["f1", "default-food", true], ["f2", "default-food", true]]);
+  assert.equal(moved[0].account_space_id, ana.personal, "Ana's card stays hers, so the Plan counts it as her aporte");
+  const own = await (await call("/api/sync?since=0", { headers: ana.headers })).json();
+  assert.ok(own.records.categories.find((c) => c.space_id === ana.personal && c.id === "default-food").deleted);
+});
+
+test("only a member can share, only into a shared space, and only a live category", async () => {
+  const { call, ana, beto, casa } = await household();
+  const share = (who, id, body) => call(`/api/categories/${id}/share`, { method: "POST", headers: who.headers, body });
+  assert.equal((await share(ana, "nope", {})).status, 400);
+  assert.equal((await share(ana, "default-food", { to: ana.personal })).status, 400);
+  assert.equal((await share(ana, "default-food", { to: "otro" })).status, 400);
+  assert.equal((await share(beto, "default-food", { to: casa })).status, 200);
 });

@@ -13,21 +13,31 @@ struct Brain {
     let stats: (auto: Int, corrected: Int, precision: Double?)
     /// Recent merchants the person categorized, for Apple Intelligence to follow their habits.
     let examples: [(merchant: String, category: String)]
+    /// Built over every space (docs/design/shared-by-category.md): the model's ids are the categories'
+    /// uids, "<space>:<id>", so the same id in two spaces is two categories.
+    var everywhere = false
+    /// Shared categories: acting on one of them needs more confidence.
+    var shared: Set<String> = []
 
-    func category(_ id: String?) -> CategoryItem? { categories.first { $0.id == id } }
+    func key(_ c: CategoryItem) -> String { everywhere ? c.uid : c.id }
+    func category(_ id: String?) -> CategoryItem? { categories.first { key($0) == id } }
+    /// The name the model and Apple Intelligence see: a shared category says so.
+    func label(_ c: CategoryItem) -> String { everywhere ? Smart.label(c) : c.displayName }
+    func decide(_ s: DecisionState) -> Decision { model.decide(calibration, s, shared: shared) }
 
     /// Categories ranked by the model for a payment, and the one to highlight (suggest or act band).
     /// `suggested`: what Apple Intelligence or the hosted model proposed when the payment arrived;
-    /// it goes first, ahead of the history's own guess.
-    func ranking(for m: Movement, suggested: String? = nil) -> (best: CategoryItem?, ranked: [CategoryItem]) {
-        let d = model.decide(calibration, DecisionState(m.dto))
-        var ranked = d.ranked.compactMap { r in categories.first { $0.id == r.id } }
-        var best = d.band == .ask ? nil : category(d.categoryId)
-        if let s = category(suggested) {
-            ranked = [s] + ranked.filter { $0.id != s.id }
+    /// it goes first, ahead of the history's own guess. `only`: just that space's categories.
+    func ranking(for m: Movement, suggested: String? = nil, only: String? = nil) -> (best: CategoryItem?, ranked: [CategoryItem]) {
+        let fits = { (c: CategoryItem) in only == nil || c.space == only }
+        let d = decide(DecisionState(m.dto))
+        var ranked = d.ranked.compactMap { r in category(r.id) }.filter(fits)
+        var best = d.band == .ask ? nil : category(d.categoryId).flatMap { fits($0) ? $0 : nil }
+        if let s = category(suggested), fits(s) {
+            ranked = [s] + ranked.filter { $0.uid != s.uid }
             best = s
         }
-        let rest = categories.filter { c in !ranked.contains { $0.id == c.id } }.sorted { $0.displayName < $1.displayName }
+        let rest = categories.filter { c in fits(c) && !ranked.contains { $0.uid == c.uid } }.sorted(by: Smart.order)
         return (best, ranked + rest)
     }
 }
@@ -45,15 +55,56 @@ enum Smart {
                      examples: examples(txs, live))
     }
 
+    /// One model over every category the person has, personal and shared (docs/design/shared-by-category.md).
+    /// `only`: the movement's space is fixed (a pot, a shared card, someone else's movement), so only
+    /// that space's categories are choices.
+    static func everywhere(movements: [Movement], categories: [CategoryItem], only: String? = nil) -> Brain {
+        let live = categories.filter { !$0.deleted && (only == nil || $0.space == only) }
+        let txs = movements.map { m -> TransactionDTO in
+            var d = m.dto
+            d.category_id = m.categoryId.map { Spaces.uid(m.space, $0) }
+            return d
+        }
+        let active = Set(live.map(\.uid))
+        var b = Brain(model: CategoryModel.train(txs, active: active),
+                      calibration: CategoryModel.calibrate(txs, active: active),
+                      recurring: [],
+                      categories: live,
+                      stats: CategoryModel.liveStats(txs),
+                      examples: examples(txs, live, key: \.uid, name: label))
+        b.everywhere = true
+        b.shared = Set(live.filter { Spaces.isShared($0.space) }.map(\.uid))
+        return b
+    }
+
+    @MainActor
+    static func everywhere(_ context: ModelContext, only: String? = nil) -> Brain {
+        let movements = (try? context.fetch(FetchDescriptor<Movement>(predicate: #Predicate { $0.deleted == false }))) ?? []
+        let categories = (try? context.fetch(FetchDescriptor<CategoryItem>(predicate: #Predicate { $0.deleted == false }))) ?? []
+        return everywhere(movements: movements, categories: categories, only: only)
+    }
+
+    /// «Súper», or «Súper (compartida)» for a shared category.
+    static func label(_ c: CategoryItem) -> String {
+        Spaces.isShared(c.space) ? "\(c.displayName) \(L("categories.sharedSuffix"))" : c.displayName
+    }
+
+    /// The person's categories first, then the shared ones, each by name.
+    static func order(_ a: CategoryItem, _ b: CategoryItem) -> Bool {
+        let sa = Spaces.isShared(a.space), sb = Spaces.isShared(b.space)
+        return sa != sb ? !sa : a.displayName < b.displayName
+    }
+
     /// Up to 40 distinct merchants, newest first, with the category the person gave them.
-    static func examples(_ txs: [TransactionDTO], _ categories: [CategoryItem]) -> [(merchant: String, category: String)] {
-        let active = Set(categories.map(\.id))
+    static func examples(_ txs: [TransactionDTO], _ categories: [CategoryItem], key: KeyPath<CategoryItem, String> = \.id,
+                         name: (CategoryItem) -> String = { $0.displayName }) -> [(merchant: String, category: String)] {
+        let active = Set(categories.map { $0[keyPath: key] })
         var seen = Set<String>()
         var out: [(merchant: String, category: String)] = []
         for t in txs.filter({ CategoryModel.isLabel($0, active: active) }).sorted(by: { $0.occurred_at > $1.occurred_at }) {
             guard let m = t.merchant?.trimmingCharacters(in: .whitespacesAndNewlines), !m.isEmpty,
                   seen.insert(MerchantKey.normalize(m)).inserted,
-                  let name = categories.first(where: { $0.id == t.category_id })?.displayName else { continue }
+                  let name = categories.first(where: { $0[keyPath: key] == t.category_id }).map(name) else { continue }
             out.append((String(m.prefix(60)), name))
             if out.count == 40 { break }
         }
@@ -65,7 +116,7 @@ enum Smart {
     /// docs/design/hosted-decision-model.md). Only `act` assigns on its own.
     @MainActor
     static func categorize(_ dto: TransactionDTO, brain: Brain) async -> Decision {
-        var d = brain.model.decide(brain.calibration, DecisionState(dto))
+        var d = brain.decide(DecisionState(dto))
         guard d.band != .act else { return d }
         func pick(_ id: String, _ source: DecisionSource, sure: Bool) {
             d.categoryId = id
@@ -76,14 +127,18 @@ enum Smart {
         if AppleIntelligence.status == .available {
             if AppSettings.appleIntelligence,
                let g = await AppleIntelligence.guess(merchant: dto.merchant, amount: Formatting.money(dto.amount_minor, dto.currency),
-                                                     categories: brain.categories, examples: brain.examples) {
-                pick(g.id, .ai, sure: g.sure)
+                                                     categories: brain.categories, examples: brain.examples,
+                                                     key: brain.key, label: brain.label) {
+                pick(g.id, .ai, sure: g.sure && !brain.shared.contains(g.id))
             }
         } else if AppSettings.hostedDecider,
-                  let h = await SyncService.shared.hostedCategory(merchant: dto.merchant, amountMinor: dto.amount_minor, currency: dto.currency),
-                  brain.category(h.id) != nil {
+                  let h = await SyncService.shared.hostedCategory(merchant: dto.merchant, amountMinor: dto.amount_minor, currency: dto.currency) {
             // Devices without Apple Intelligence, with the person's consent (docs/design/hosted-decision-model.md).
-            pick(h.id, .hosted, sure: h.confidence >= AppSettings.hostedThreshold)
+            let id = brain.everywhere ? Spaces.uid(Spaces.local(h.space), h.id) : h.id
+            if brain.category(id) != nil {
+                let bar = brain.shared.contains(id) ? max(AppSettings.hostedThreshold, CategoryModel.sharedActAt) : AppSettings.hostedThreshold
+                pick(id, .hosted, sure: h.confidence >= bar)
+            }
         }
         return d
     }

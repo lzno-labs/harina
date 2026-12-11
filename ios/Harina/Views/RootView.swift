@@ -820,7 +820,8 @@ struct MovementsView: View {
 
 // MARK: - Review
 
-/// «Por revisar» of every space (or of the one in view); each movement with its space's categories.
+/// «Por revisar» of every space (or of the one in view). Any category fits, personal or shared, unless
+/// the movement's pot, shared card or payer fixes its space (docs/design/shared-by-category.md).
 struct ReviewView: View {
     @Environment(\.modelContext) private var context
     @Query(filter: #Predicate<Movement> { $0.deleted == false }, sort: \Movement.occurredAt, order: .reverse)
@@ -829,12 +830,13 @@ struct ReviewView: View {
     private var movements: [Movement] { Spaces.valid(spaceM).isEmpty ? allMovements : allMovements.inSpace(Spaces.valid(spaceM)) }
     @Query(filter: #Predicate<CategoryItem> { $0.deleted == false }) private var allCategories: [CategoryItem]
     @EnvironmentObject private var sync: SyncService
+    @State private var moveFailed = false
+    @State private var pendingShared: CategoryItem?
+    @State private var pendingMovement: Movement?
 
     var body: some View {
         let pending = movements.filter(\.isPendingReview)
-        let spaces = Set(pending.map(\.space))
-        let sortedBy = Dictionary(uniqueKeysWithValues: spaces.map { sp in (sp, allCategories.inSpace(sp).sorted { $0.displayName < $1.displayName }) })
-        let brains = Dictionary(uniqueKeysWithValues: spaces.map { sp in (sp, Smart.brain(movements: allMovements.inSpace(sp), categories: allCategories.inSpace(sp))) })
+        let brain = Smart.everywhere(movements: allMovements, categories: allCategories)
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
                 if pending.isEmpty {
@@ -843,9 +845,9 @@ struct ReviewView: View {
                     Text("review.intro").font(.subheadline).foregroundStyle(.secondary)
                     ForEach(pending) { m in
                         // The decision model ranks the categories; the best one is highlighted when it is likely.
-                        let sorted = sortedBy[m.space] ?? []
-                        let ranking = m.needsReview || brains[m.space] == nil ? (best: CategoryItem?.none, ranked: sorted)
-                            : brains[m.space]!.ranking(for: m, suggested: m.suggestedCategoryId)
+                        let only = Placement.fixed(m)
+                        let ranking = m.needsReview ? (best: CategoryItem?.none, ranked: [CategoryItem]())
+                            : brain.ranking(for: m, suggested: m.suggestedCategoryId.map { $0.contains(":") ? $0 : Spaces.uid(m.space, $0) }, only: only)
                         let suggestion = ranking.best
                         VStack(alignment: .leading, spacing: 12) {
                             NavigationLink { MovementForm(movement: m) } label: {
@@ -860,14 +862,15 @@ struct ReviewView: View {
                             } else {
                                 ScrollView(.horizontal, showsIndicators: false) {
                                     HStack(spacing: 8) {
-                                        ForEach(ranking.ranked) { c in
+                                        ForEach(ranking.ranked, id: \.uid) { c in
                                             Button { assign(c, to: m) } label: {
                                                 HStack(spacing: 5) {
-                                                    if c.id == suggestion?.id { Image(systemName: "sparkles") } else { Text(verbatim: Looks.of(c).glyph) }
+                                                    if c.uid == suggestion?.uid { Image(systemName: "sparkles") } else { Text(verbatim: Looks.of(c).glyph) }
                                                     Text(c.displayName)
+                                                    if Spaces.multi && Spaces.isShared(c.space) { Image(systemName: "person.2.fill").font(.caption2) }
                                                 }
                                             }
-                                            .buttonStyle(ChipStyle(highlighted: c.id == suggestion?.id))
+                                            .buttonStyle(ChipStyle(highlighted: c.uid == suggestion?.uid))
                                         }
                                     }
                                 }
@@ -884,14 +887,35 @@ struct ReviewView: View {
         .background(Theme.background)
         .navigationTitle("review.title")
         .sensoryFeedback(.success, trigger: pending.count)
+        .alert("spaces.moveFailed", isPresented: $moveFailed) {}
+        .alert(Text(verbatim: SharedOnce.message(pendingShared?.space ?? "")), isPresented: Binding(
+            get: { pendingShared != nil },
+            set: { if !$0 { pendingShared = nil; pendingMovement = nil } })) {
+            Button("spaces.firstSharedYes") {
+                if let c = pendingShared, let m = pendingMovement {
+                    SharedOnce.seen(c.space)
+                    pendingShared = nil; pendingMovement = nil
+                    assign(c, to: m)
+                }
+            }
+            Button("app.cancel", role: .cancel) {}
+        }
     }
 
     private func assign(_ c: CategoryItem, to m: Movement) {
-        withAnimation(.snappy) {
-            m.setCategory(byPerson: c.id)
-            m.touch()
-            try? context.save()
+        if c.space == m.space {
+            withAnimation(.snappy) {
+                m.setCategory(byPerson: c.id)
+                m.touch()
+                try? context.save()
+            }
+            Task { await sync.sync() }
+            return
         }
-        Task { await sync.sync() }
+        // A category of another space takes the movement there (it needs the server).
+        if SharedOnce.needed(c.space) { pendingShared = c; pendingMovement = m; return }
+        Task {
+            if !(await Placement.apply(c.uid, to: m, context: context)) { moveFailed = true }
+        }
     }
 }

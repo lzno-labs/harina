@@ -3,6 +3,7 @@ import * as auth from "./auth.js";
 import { categorize, DEFAULT_CAP_TOKENS, DeciderError, setConsent, status as deciderStatus } from "./categorize.js";
 import { deleteAllData, exportCsv, exportJson } from "./export.js";
 import { DEFAULT_MAX_USERS, PeopleError, deleteUser, getUser, spacesOf } from "./people.js";
+import { shareCategory } from "./share-category.js";
 import * as spaces from "./spaces.js";
 import { LOCALES } from "./locales.js";
 import { pull, push, ValidationError } from "./sync.js";
@@ -436,6 +437,13 @@ export function createApp({ db, config, assets, decider = null }) {
       needSession();
       await oauth.revokeGrant(db, who.userId, conn[1]);
       return json({ ok: true });
+    }
+
+    // docs/design/shared-by-category.md: a personal category shared with a shared space.
+    const share = path.match(/^\/api\/categories\/([A-Za-z0-9_-]{1,64})\/share$/);
+    if (share && method === "POST") {
+      needAny();
+      return json(await shareCategory(db, await scope(who.userId), share[1], await readJson(req)));
     }
 
     const sp = path.match(/^\/api\/spaces\/([A-Za-z0-9_-]{1,64})(\/invites|\/leave|\/members\/([A-Za-z0-9_-]{1,64}))?$/);

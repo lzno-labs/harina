@@ -421,17 +421,18 @@ extension SyncService {
         return status
     }
 
-    /// The hosted decider's pick for a payment, or nil (offline, slow, no consent, nothing sure).
-    func hostedCategory(merchant: String?, amountMinor: Int64, currency: String) async -> (id: String, confidence: Double)? {
+    /// The hosted decider's pick for a payment, or nil (offline, slow, no consent, nothing sure). It
+    /// chooses among every category the person has, personal and shared; `space` is the server's id.
+    func hostedCategory(merchant: String?, amountMinor: Int64, currency: String) async -> (id: String, space: String?, confidence: Double)? {
         guard isLinked, let merchant = merchant?.trimmingCharacters(in: .whitespacesAndNewlines), !merchant.isEmpty else { return nil }
         struct Body: Encodable { let merchant: String; let amount_minor: Int64; let currency: String }
-        struct Answer: Decodable { let category_id: String?; let confidence: Double }
+        struct Answer: Decodable { let category_id: String?; let space_id: String?; let confidence: Double }
         do {
             let data = try await request("/api/categorize", method: "POST",
                                          body: JSONEncoder().encode(Body(merchant: merchant, amount_minor: amountMinor, currency: currency)),
                                          timeout: 5)
             let a = try JSONDecoder().decode(Answer.self, from: data)
-            return a.category_id.map { ($0, a.confidence) }
+            return a.category_id.map { ($0, a.space_id, a.confidence) }
         } catch SyncError.server(let code) where code == 403 || code == 404 {
             AppSettings.hostedDecider = false // consent withdrawn elsewhere, or the server stopped offering it
             return nil
@@ -562,6 +563,16 @@ extension SyncService {
         if let newCategory { context.insert(CategoryItem(newCategory, dirty: false)) }
         m.update(from: moved)
         try? context.save()
+    }
+
+    /// Shares one of the person's categories with a shared space (docs/design/shared-by-category.md): a
+    /// new shared one with the same name and look, or this one with its past movements (`history`).
+    func shareCategory(_ id: String, to space: String, history: Bool) async throws {
+        guard isLinked else { throw SyncError.needsConnection }
+        struct Body: Encodable { let to: String; let history: Bool }
+        let path = "/api/categories/\(id.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? id)/share"
+        _ = try await request(path, method: "POST", body: JSONEncoder().encode(Body(to: space, history: history)), timeout: 30)
+        await sync()
     }
 
     /// Moves a card to another space: its next Apple Pay payments land there.

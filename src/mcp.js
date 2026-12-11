@@ -5,10 +5,10 @@ import { decide as decideCategory, detectRecurring, fixedId, merchantKey, projec
 import { formatMinor } from "./export.js";
 import {
   accountError, accountName, accountOut, balancesOf, categoryError, categoryName, dayIn, editable, findAccount, findCategory, findRow, findSpace, loadData, localNow, localTxs, MAX_BATCH,
-  newRow, parseWhen, result, saveOne, signed, spaceError, spaceOut, spacesFor, str, t, toolError, txOut,
+  newRow, parseWhen, result, saveOne, signed, spaceError, spaceOut, spacesFor, str, t, toolError, txOut, categoryLabel, findCategoryIn, placeOf, sharedIn,
 } from "./mcp-common.js";
 import { accountDetail, MONEY_READ_TOOLS, MONEY_WRITE_TOOLS } from "./mcp-money.js";
-import { categoryOut, checkPot, KINDS, RECORD_WRITE_TOOLS, setPotAccount } from "./mcp-records.js";
+import { categoryOut, checkPot, editRows, KINDS, RECORD_WRITE_TOOLS, setPotAccount } from "./mcp-records.js";
 import { verifyAccessToken } from "./oauth.js";
 import { DEFAULT_DAYS, IMPORT_KEY, importId, importKeys, LineError, maskCard, MAX_DAYS, MAX_LINES, normalizeLines, reconcile } from "./statements.js";
 import { push, ValidationError } from "./sync.js";
@@ -39,7 +39,7 @@ async function importedRows(db, spaces) {
 }
 
 /** Checks one movement to add and builds its row, or returns { error } for the person. */
-function buildTransaction(args, { cfg, who, categories, accounts, pots }) {
+function buildTransaction(args, { cfg, who, allCategories, accounts, pots }) {
   const kind = args.kind ?? "expense";
   if (!KINDS.includes(kind)) return { error: t("mcp.errors.kind") };
   // A saving or a withdrawal goes to a pot, in the pot's space and currency, as the app does.
@@ -53,18 +53,27 @@ function buildTransaction(args, { cfg, who, categories, accounts, pots }) {
   if (currency !== "CRC" && currency !== "USD") return { error: t("mcp.errors.currency") };
   const minor = parseAmount(String(args.amount ?? ""), currency);
   if (minor === null || minor <= 0) return { error: t("mcp.errors.amount") };
+  // docs/design/shared-by-category.md: a named space is where it goes; otherwise its pot, shared
+  // card or category decides, and the category must be one of that space.
+  const named = args.space ? findSpace(who, args.space) : null;
+  if (args.space && !named) return { error: spaceError(who) };
   let category = null;
   if (args.category) {
-    category = findCategory(categories, args.category);
-    if (!category) return { error: categoryError(categories) };
+    const pool = named ? allCategories.filter((c) => c.space_id === named) : allCategories;
+    category = findCategoryIn(pool, args.category, who);
+    if (!category) return { error: categoryError(pool, who) };
   }
   let account = null;
   if (args.account) {
     account = findAccount(accounts, args.account);
     if (!account) return { error: accountError(accounts) };
   }
-  const space = args.space || !pot ? findSpace(who, args.space) : pot.space_id;
-  if (!space) return { error: spaceError(who) };
+  const space = named ?? placeOf(who, { pot, account, category });
+  if (category && category.space_id !== space) {
+    const here = allCategories.filter((c) => c.space_id === space);
+    category = findCategory(here, categoryName(category));
+    if (!category) return { error: `${t("mcp.errors.categoryFixed")} ${here.map(categoryName).join(", ")}` };
+  }
   const when = parseWhen(args.date);
   if (!when) return { error: t("mcp.errors.date") };
   const text = (v, max) => (typeof v === "string" && v.trim() ? v.trim().slice(0, max) : null);
@@ -161,13 +170,16 @@ const BASE_TOOLS = [
       additionalProperties: false,
     },
     async run({ db, cfg, who }, args) {
-      const { transactions, categories, accounts, pots } = await loadData(db, who, ["pots"]);
+      const { transactions, categories, allCategories, accounts, pots } = await loadData(db, who, ["pots"]);
       const cats = new Map(categories.map((c) => [c.id, c]));
       const accs = new Map(accounts.map((a) => [a.id, a]));
       const potMap = new Map(pots.map((p) => [p.id, p]));
       const q = merchantKey(args.query);
-      const cat = args.category ? findCategory(categories, args.category) : null;
-      if (args.category && !cat) return toolError(categoryError(categories));
+      const cat = args.category ? findCategoryIn(allCategories, args.category, who) : null;
+      if (args.category && !cat) return toolError(categoryError(allCategories, who));
+      // «Súper» finds the personal and the shared «Súper»; «Súper (compartida)» only the shared one.
+      const sameName = (c) => (String(args.category).trim().endsWith(t("categories.sharedSuffix")) ? c === cat : merchantKey(categoryName(c)) === merchantKey(categoryName(cat)));
+      const catKeys = cat ? new Set(allCategories.filter(sameName).map((c) => `${c.space_id}:${c.id}`)) : null;
       const acc = args.account ? findAccount(accounts, args.account) : null;
       if (args.account && !acc) return toolError(accountError(accounts));
       const pot = args.pot ? findRow(pots, args.pot, who.personal) : null;
@@ -179,7 +191,7 @@ const BASE_TOOLS = [
           if (args.from && day < args.from) return false;
           if (args.to && day > args.to) return false;
           if (args.kind && tx.kind !== args.kind) return false;
-          if (cat && tx.category_id !== cat.id) return false;
+          if (catKeys && !catKeys.has(`${tx.space_id}:${tx.category_id}`)) return false;
           if (acc && tx.account_id !== acc.id) return false;
           if (pot && tx.pot_id !== pot.id) return false;
           if (q && !merchantKey(`${tx.merchant ?? ""} ${tx.note ?? ""} ${categoryName(cats.get(tx.category_id)) ?? ""}`).includes(q)) return false;
@@ -238,8 +250,9 @@ const BASE_TOOLS = [
     scope: "harina.read",
     inputSchema: { type: "object", properties: {}, additionalProperties: false },
     async run({ db, who }) {
-      const { categories } = await loadData(db, who);
-      return result({ categories: categories.map(categoryOut) });
+      const { allCategories } = await loadData(db, who);
+      const shared = sharedIn(who);
+      return result({ categories: allCategories.map((c) => ({ ...categoryOut(c), name: categoryLabel(c, who), shared: shared(c.space_id) })) });
     },
   },
   {
@@ -376,8 +389,8 @@ const BASE_TOOLS = [
       additionalProperties: false,
     },
     async run({ db, cfg, who }, args) {
-      const { categories, accounts, pots } = await loadData(db, who, ["pots"]);
-      const built = buildTransaction(args, { cfg, who, categories, accounts, pots });
+      const { allCategories, accounts, pots } = await loadData(db, who, ["pots"]);
+      const built = buildTransaction(args, { cfg, who, allCategories, accounts, pots });
       if (built.error) return toolError(built.error);
       const { tx, category, pot } = built;
       try {
@@ -429,10 +442,11 @@ const BASE_TOOLS = [
       const list = args.transactions;
       if (!Array.isArray(list) || !list.length) return toolError(t("mcp.errors.lines"));
       if (list.length > MAX_BATCH) return toolError(t("mcp.errors.tooManyTransactions"));
-      const space = findSpace(who, args.space);
-      if (!space) return toolError(spaceError(who));
-      const { categories, accounts, pots } = await loadData(db, who, ["pots"]);
-      const imported = await importedRows(db, [space]);
+      // Without a named space each movement goes where its pot, card or category says.
+      const space = args.space ? findSpace(who, args.space) : null;
+      if (args.space && !space) return toolError(spaceError(who));
+      const { allCategories, accounts, pots } = await loadData(db, who, ["pots"]);
+      const imported = await importedRows(db, space ? [space] : who.spaces);
       const added = [];
       const skipped = [];
       const errors = [];
@@ -450,7 +464,7 @@ const BASE_TOOLS = [
           if (keysInCall.has(item.import_key)) return skipped.push({ index, id: importId(item.import_key), reason: "repeated_in_call" });
           keysInCall.add(item.import_key);
         }
-        const built = buildTransaction({ ...item, space }, { cfg, who, categories, accounts, pots });
+        const built = buildTransaction({ ...item, space: args.space }, { cfg, who, allCategories, accounts, pots });
         if (built.error) return errors.push({ index, error: built.error });
         rows.push({ index, ...built });
       });
@@ -532,19 +546,17 @@ const BASE_TOOLS = [
       additionalProperties: false,
     },
     async run({ db, who }, args) {
-      const { categories } = await loadData(db, who);
-      const category = findCategory(categories, args.category);
-      if (!category) return toolError(categoryError(categories));
-      const tx = await db.first(
-        `SELECT * FROM transactions WHERE id = ? AND deleted = 0 AND space_id IN (${who.spaces.map(() => "?").join(",")})`,
-        [String(args.transaction_id ?? ""), ...who.spaces],
-      );
+      // The same edit as update_transactions: a shared category moves it (docs/design/shared-by-category.md).
+      const data = await loadData(db, who, ["pots"]);
+      const c = { ...data, byId: new Map(data.transactions.map((x) => [x.id, x])), allAccounts: data.accounts };
+      const tx = c.byId.get(String(args.transaction_id ?? ""));
       if (!tx) return toolError(t("mcp.errors.notFound"));
-      // A person (through their assistant) changing an automatic category is a correction.
-      const auto = tx.category_auto === 1 ? (tx.category_id === category.id ? 1 : 2) : tx.category_auto;
-      const { seq: _seq, created_by: _by, ...row } = tx;
-      await push(db, { transactions: [{ ...row, category_id: category.id, category_auto: auto, needs_review: Boolean(row.needs_review), deleted: false, updated_at: Math.max(Date.now(), tx.updated_at + 1) }] }, who);
-      return result({ categorized: { id: tx.id, category: categoryName(category) } });
+      if (!findCategoryIn(data.allCategories, args.category, who, tx.space_id)) return toolError(categoryError(data.allCategories, who));
+      const edit = editRows({ id: tx.id, category: args.category }, c, who);
+      if (edit.error) return toolError(edit.error);
+      await push(db, { transactions: edit.rows.map((r) => ({ ...r, updated_at: Math.max(Date.now(), tx.updated_at + 1) })) }, who);
+      const category = data.allCategories.find((x) => x.space_id === edit.row.space_id && x.id === edit.row.category_id);
+      return result({ categorized: { id: tx.id, category: categoryLabel(category, who) } });
     },
   },
 ];

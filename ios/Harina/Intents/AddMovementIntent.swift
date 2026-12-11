@@ -35,28 +35,29 @@ struct AddMovementIntent: AppIntent {
 
         let context = Store.container.mainContext
         let merchant = String(concept.trimmingCharacters(in: .whitespacesAndNewlines).prefix(200))
-        // The space this merchant went to last time, else personal (docs/design/one-view.md).
-        let history = ((try? context.fetch(FetchDescriptor<Movement>(predicate: #Predicate { $0.deleted == false }))) ?? []).map(\.dto)
-        let guess = CrossSpace.suggestSpace(history, merchant: merchant).map { Spaces.local($0) } ?? Spaces.current
-        let space = Spaces.all.contains(guess) ? guess : Spaces.current
-        // A spoken category is the personal one: in another space, the one with the same name.
-        let categoryId = category.flatMap { c -> String? in
-            guard !space.isEmpty else { return c.id }
-            let items = (try? context.fetch(FetchDescriptor<CategoryItem>(predicate: #Predicate { $0.deleted == false && $0.space == space }))) ?? []
-            return (items.first { $0.id == c.id } ?? items.first { $0.displayName == c.name })?.id
-        }
+        // docs/design/shared-by-category.md: a spoken category decides where it goes (the personal one
+        // first when both have that name); without one, the model's sure answer, else personal.
+        let brain = Smart.everywhere(context)
+        let spoken = category.flatMap { c in brain.category(c.id.contains(":") ? c.id : Spaces.uid("", c.id)) }
         var dto = TransactionDTO(
             id: UUID().uuidString, kind: kind.rawValue, amount_minor: minor, currency: cur,
-            category_id: categoryId, merchant: merchant,
+            category_id: spoken?.id, merchant: merchant,
             source: "manual", occurred_at: ISODate.string(Date()), updated_at: SyncRules.now(),
-            space_id: Spaces.wire(space)
+            space_id: Spaces.wire(spoken?.space ?? "")
         )
-        let brain = Smart.brain(context, space: space)
+        var picked = spoken
         // Without a spoken category, the decision model categorizes only when it is sure.
         var suggested: String?
-        if dto.category_id == nil, kind == .expense, AppSettings.autoCategory {
+        if picked == nil, kind == .expense, AppSettings.autoCategory {
             let d = await Smart.categorize(dto, brain: brain)
-            if d.band == .act, let id = d.categoryId { dto.category_id = id; dto.category_auto = 1 } else { suggested = Smart.suggestion(d) }
+            if d.band == .act, let c = brain.category(d.categoryId), !SharedOnce.needed(c.space) {
+                picked = c
+                dto.category_id = c.id
+                dto.category_auto = 1
+                dto.space_id = Spaces.wire(c.space)
+            } else {
+                suggested = Smart.suggestion(d)
+            }
         }
         let new = Movement(dto, dirty: true)
         new.suggestedCategoryId = suggested
@@ -65,7 +66,7 @@ struct AddMovementIntent: AppIntent {
         await SyncService.shared.sync()
 
         let money = Formatting.money(minor, cur)
-        let name = brain.category(dto.category_id)?.displayName
+        let name = picked?.displayName
         let text = name.map { String(localized: "voice.done.category \(money) \(dto.merchant ?? "") \($0)") }
             ?? String(localized: "voice.done \(money) \(dto.merchant ?? "")")
         return .result(dialog: IntentDialog(stringLiteral: text))
@@ -104,17 +105,19 @@ struct CategoryEntity: AppEntity {
     }
 }
 
+/// Every category, personal first, then the shared ones named «Súper (compartida)»
+/// (docs/design/shared-by-category.md). Ids are uids, "<space>:<id>".
 struct CategoryQuery: EntityStringQuery {
     @MainActor
     private func all() -> [CategoryEntity] {
-        let space = Spaces.current
-        let items = (try? Store.container.mainContext.fetch(FetchDescriptor<CategoryItem>(predicate: #Predicate { $0.deleted == false && $0.space == space }))) ?? []
-        return items.map { CategoryEntity(id: $0.id, name: $0.displayName, glyph: Looks.of($0).glyph) }
-            .sorted { $0.name < $1.name }
+        let items = (try? Store.container.mainContext.fetch(FetchDescriptor<CategoryItem>(predicate: #Predicate { $0.deleted == false }))) ?? []
+        return items.sorted(by: Smart.order).map { CategoryEntity(id: $0.uid, name: Smart.label($0), glyph: Looks.of($0).glyph) }
     }
 
     func entities(for identifiers: [String]) async throws -> [CategoryEntity] {
-        await MainActor.run { all().filter { identifiers.contains($0.id) } }
+        // Older shortcuts saved a plain id: a personal category.
+        let wanted = Set(identifiers.map { $0.contains(":") ? $0 : Spaces.uid("", $0) })
+        return await MainActor.run { all().filter { wanted.contains($0.id) } }
     }
 
     func entities(matching string: String) async throws -> [CategoryEntity] {

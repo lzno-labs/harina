@@ -57,34 +57,38 @@ export function buildState({ merchant, amount }, examples) {
   return text;
 }
 
-async function recentExamples(db, space, names) {
+async function recentExamples(db, spaces, names) {
   const rows = await db.all(
-    `SELECT merchant, category_id FROM transactions
-     WHERE space_id = ? AND deleted = 0 AND kind = 'expense' AND category_id IS NOT NULL AND category_auto != 1 AND merchant IS NOT NULL
+    `SELECT space_id, merchant, category_id FROM transactions
+     WHERE space_id IN (${spaces.map(() => "?").join(",")}) AND deleted = 0 AND kind = 'expense' AND category_id IS NOT NULL AND category_auto != 1 AND merchant IS NOT NULL
      ORDER BY occurred_at DESC LIMIT 500`,
-    [space],
+    spaces,
   );
   const seen = new Set();
   const out = [];
   for (const r of rows) {
     const key = merchantKey(r.merchant);
-    if (!key || seen.has(key) || !names.has(r.category_id)) continue;
+    const name = names.get(`${r.space_id}:${r.category_id}`);
+    if (!key || seen.has(key) || !name) continue;
     seen.add(key);
-    out.push({ merchant: String(r.merchant).slice(0, 60), category: names.get(r.category_id) });
+    out.push({ merchant: String(r.merchant).slice(0, 60), category: name });
     if (out.length === MAX_EXAMPLES) break;
   }
   return out;
 }
 
 /**
- * The one way to ask the hosted decider. Returns `{ category_id, confidence }` (category_id may
- * be null when there is nothing to choose from).
+ * The one way to ask the hosted decider. Returns `{ category_id, space_id, confidence }`
+ * (category_id may be null when there is nothing to choose from).
  */
 export async function categorize(db, decider, capTokens, who, body, now = Date.now()) {
   if (!decider) throw new DeciderError("not_available", 404);
   if (!((await metaValue(db, consentKey(who.userId))) > 0)) throw new DeciderError("consent_required", 403);
-  const space = typeof body?.space_id === "string" ? body.space_id : who.personal;
-  if (!who.spaces.includes(space)) throw new ValidationError("invalid_space");
+  // One space when the device names it (older apps); otherwise every category the person has,
+  // personal and shared (docs/design/shared-by-category.md).
+  const named = typeof body?.space_id === "string" ? body.space_id : null;
+  if (named && !who.spaces.includes(named)) throw new ValidationError("invalid_space");
+  const spaces = named ? [named] : who.spaces;
   const merchant = typeof body?.merchant === "string" ? body.merchant.trim().slice(0, 200) : "";
   const amountMinor = body?.amount_minor;
   const currency = body?.currency;
@@ -97,10 +101,15 @@ export async function categorize(db, decider, capTokens, who, body, now = Date.n
   const callsKey = `decider_calls:${hour(now)}`;
   if ((await metaValue(db, callsKey)) >= CALLS_PER_HOUR) throw new DeciderError("rate_limited", 429);
 
-  const categories = await db.all("SELECT id, key, name FROM categories WHERE space_id = ? AND deleted = 0 ORDER BY id", [space]);
-  if (categories.length < 2) return { category_id: null, confidence: 0 };
-  const names = new Map(categories.slice(0, 255).map((c) => [c.id, categoryName(c)]));
-  const state = buildState({ merchant, amount: formatMinor(amountMinor, currency) }, await recentExamples(db, space, names));
+  const categories = await db.all(
+    `SELECT space_id, id, key, name FROM categories WHERE space_id IN (${spaces.map(() => "?").join(",")}) AND deleted = 0 ORDER BY space_id = ? DESC, id`,
+    [...spaces, who.personal],
+  );
+  if (categories.length < 2) return { category_id: null, space_id: null, confidence: 0 };
+  // A shared category says so, so «Súper» and «Súper (compartida)» are two choices.
+  const shared = lookup(LANG, "categories.sharedSuffix");
+  const names = new Map(categories.slice(0, 255).map((c) => [`${c.space_id}:${c.id}`, c.space_id === who.personal ? categoryName(c) : `${categoryName(c)} ${shared}`]));
+  const state = buildState({ merchant, amount: formatMinor(amountMinor, currency) }, await recentExamples(db, spaces, names));
   const questions = {
     category: {
       type: "choice",
@@ -118,7 +127,9 @@ export async function categorize(db, decider, capTokens, who, body, now = Date.n
   const used = bump(tokensKey, Math.max(0, Math.round(Number(r?.inputTokens) || 0)));
   await db.run(used.sql, used.params);
   const a = r?.answers?.category;
-  const id = names.has(a?.choice) ? a.choice : null;
+  const uid = names.has(a?.choice) ? a.choice : null;
   const confidence = Number.isFinite(a?.confidence) ? Math.min(1, Math.max(0, a.confidence)) : 0;
-  return { category_id: id, confidence: id ? confidence : 0 };
+  if (!uid) return { category_id: null, space_id: null, confidence: 0 };
+  const cut = uid.indexOf(":");
+  return { category_id: uid.slice(cut + 1), space_id: uid.slice(0, cut), confidence };
 }
