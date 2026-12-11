@@ -1,6 +1,6 @@
 # Sharing follows what you pick
 
-Status: Proposed, waiting for the owner's review.
+Status: Approved by the owner on 2026-12-11, with «crear una nueva» as the default when sharing a category («de acuerdo con la recomendación de crear una nueva al compartir una categoría»).
 
 Applies: ADR-0006 (people and spaces), ADR-0009 (money across spaces), ADR-0005 (hosted decider), docs/design/one-view.md (replaces its Anotar toggle and learned space), docs/design/apple-pay-capture.md, docs/design/hosted-decision-model.md. Decision record: ADR-0010.
 
@@ -42,10 +42,10 @@ Changing the category of a movement later moves it with the same rule. Moving a 
 
 ## Sharing a category
 
-Turning on «Compartida con Ana» for a personal category asks one question:
+Turning on «Compartida con Ana» for a personal category asks one question, with the second option selected by default:
 
 - «Compartir «Súper» con sus 23 gastos»: the category moves to Casa with its past movements, which Ana will then see. The count is shown before confirming.
-- «Crear una «Súper» compartida nueva»: a new empty category in Casa with the same name and icon. The personal one stays, with its history.
+- «Crear una «Súper» compartida nueva» (default): a new empty category in Casa with the same name and icon. The personal one stays, with its history.
 
 One endpoint does either in a single step: `POST /api/categories/:id/share` with `{ "history": true | false }`. It runs as one write on the server, so a half moved category can not happen, and it syncs to the devices like any other change.
 
@@ -72,9 +72,9 @@ When a name exists on both sides («Súper» personal and «Súper» compartida)
 
 Shared spaces created before this change have the seeded default categories. A one time cleanup with each household, through the app or the MCP with their confirmation: keep the shared categories they use, delete the unused duplicates. No automatic migration deletes anything.
 
-## Open question for the owner
+## Default when sharing
 
-When sharing a category, which option is the default: moving its history (simpler, Ana sees the past) or creating a new one (safer, the past stays private)? The proposal is **create a new one** as the default, because it never shows Ana something by surprise.
+«Crear una «Súper» compartida nueva» is selected by default; moving the history is the second option. It never shows Ana past movements by surprise. Decided by the owner on 2026-12-11.
 
 ## Tests
 
