@@ -70,6 +70,9 @@ public struct CategoryModel: Sendable {
     }
 
     public static let suggestAt = 0.4
+    /// Confidence a shared category needs before it is assigned on its own: a mistake shows the
+    /// movement to someone else (docs/design/shared-by-category.md).
+    public static let sharedActAt = 0.9
     public static let targetPrecision = 0.95
     public static let minCalibrationCases = 20
     static let thresholds: [Double] = [50, 55, 60, 65, 70, 75, 80, 85, 90, 95, 99].map { $0 / 100 }
@@ -175,12 +178,14 @@ public struct CategoryModel: Sendable {
         return Calibration(threshold: nil, cases: cases.count, accuracy: accuracy, precision: nil, coverage: 0)
     }
 
-    /// Act (assign automatically), suggest (highlight in review) or ask.
-    public func decide(_ calibration: Calibration, _ s: DecisionState) -> Decision {
+    /// Act (assign automatically), suggest (highlight in review) or ask. Acting on a category in
+    /// `shared` needs at least `sharedActAt`.
+    public func decide(_ calibration: Calibration, _ s: DecisionState, shared: Set<String> = []) -> Decision {
         let r = predict(s)
         let top = r.ranked.first
         var band = Band.ask
-        if top != nil, let t = calibration.threshold, r.knownMerchant, r.confidence >= t {
+        let bar = calibration.threshold.map { t in top.map { shared.contains($0.id) } == true ? max(t, Self.sharedActAt) : t }
+        if top != nil, let t = bar, r.knownMerchant, r.confidence >= t {
             band = .act
         } else if top != nil, r.merchantSignal, r.confidence >= Self.suggestAt {
             band = .suggest

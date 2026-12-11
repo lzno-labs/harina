@@ -54,12 +54,19 @@ final class CrossSpaceTests: XCTestCase {
         XCTAssertEqual(st.actual[derived[0].id] ?? nil, 2000)
     }
 
-    func testSuggestedSpace() {
-        let personal = TransactionDTO(id: "1", kind: "expense", amount_minor: 1, currency: "CRC", merchant: "Super", source: "manual",
-                                      occurred_at: "2026-12-01T10:00:00Z", updated_at: 1)
-        let txs = [personal, casa("2", at: "2026-12-03T10:00:00Z", merchant: "Súper")]
-        XCTAssertEqual(CrossSpace.suggestSpace(txs, merchant: "SUPER"), "casa")
-        XCTAssertEqual(CrossSpace.suggestSpace([personal], merchant: "super"), "")
-        XCTAssertNil(CrossSpace.suggestSpace(txs, merchant: "Farmacia"))
+    func testMovementSpace() {
+        let shared: (String) -> Bool = { $0 == "casa" }
+        XCTAssertEqual(CrossSpace.movementSpace(pot: "casa", account: "", category: "", current: "", isShared: shared), "casa")
+        XCTAssertEqual(CrossSpace.movementSpace(pot: "", category: "casa", current: "", isShared: shared), "")
+        XCTAssertEqual(CrossSpace.movementSpace(account: "casa", category: "", current: "", isShared: shared), "casa")
+        XCTAssertEqual(CrossSpace.movementSpace(account: "", category: "casa", current: "", isShared: shared), "casa")
+        XCTAssertEqual(CrossSpace.movementSpace(account: "", current: "casa", isShared: shared), "")
+        XCTAssertEqual(CrossSpace.movementSpace(current: "casa", isShared: shared), "casa")
+    }
+
+    func testKeyedBySpace() {
+        var t = casa("1", at: "2026-12-03T10:00:00Z", merchant: "Súper")
+        t.category_id = "groceries"
+        XCTAssertEqual(CrossSpace.keyedBySpace([t]).first?.category_id, "casa:groceries")
     }
 }

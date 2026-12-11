@@ -31,14 +31,17 @@ export async function createUser(db, { id = randomToken(12), name } = {}, now = 
   return { id, name: cleanName, personalSpace: space };
 }
 
-/** A space with its owner and the suggested categories. */
+/**
+ * A space with its owner. A personal space starts with the suggested categories; a shared one
+ * starts empty, and its members choose which categories to share (docs/design/shared-by-category.md).
+ */
 export function newSpaceStatements(space, kind, name, ownerId, now = Date.now()) {
   const bump = { sql: "UPDATE meta SET value = value + 1 WHERE key = 'seq'", params: [] };
   return [
     { sql: "INSERT INTO spaces (id, kind, name, created_by, created_at) VALUES (?, ?, ?, ?, ?)", params: [space, kind, name, ownerId, now] },
     { sql: "INSERT INTO members (space_id, user_id, role, created_at) VALUES (?, ?, 'owner', ?)", params: [space, ownerId, now] },
     // updated_at 0: a phone that started offline with the same suggested ids always wins.
-    ...DEFAULT_CATEGORIES.flatMap((key) => [
+    ...(kind === "personal" ? DEFAULT_CATEGORIES : []).flatMap((key) => [
       bump,
       {
         sql: "INSERT INTO categories (space_id, id, key, name, updated_at, deleted, seq) VALUES (?, ?, ?, NULL, 0, 0, (SELECT value FROM meta WHERE key = 'seq'))",

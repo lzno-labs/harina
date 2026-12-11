@@ -2,11 +2,11 @@
 // moving and deleting movements, and the categories. They follow the app's rules
 // (public/app.js): an edit marks the movement reviewed, a move between spaces leaves a tombstone
 // in the old space, and deleting leaves a tombstone so every device sees it.
-import { potAccounts } from "../public/insights.js";
+import { movementSpace, potAccounts } from "../public/insights.js";
 import { formatMinor } from "./export.js";
 import {
   amountOf, categoryName, editable, findAccount, findCategory, findRow, findSpace, has, loadData, MAX_BATCH, newRow, parseWhen, result, save, saveOne,
-  spaceError, str, t, text, toolError, txOut,
+  spaceError, str, t, text, toolError, txOut, categoryLabel, findCategoryIn, sharedIn,
 } from "./mcp-common.js";
 
 export const KINDS = ["expense", "income", "saving", "withdrawal"];
@@ -84,7 +84,7 @@ const txSchema = {
 };
 
 /** One edit: the rows to push (the edited movement, plus a tombstone when it moves) or { error }. */
-function editRows(item, c, who) {
+export function editRows(item, c, who) {
   const tx = c.byId.get(item.id);
   if (!tx) return fail("notFound");
   const row = editable(tx);
@@ -92,6 +92,20 @@ function editRows(item, c, who) {
     const space = findSpace(who, item.move_to_space);
     if (!space) return { error: spaceError(who) };
     row.space_id = space;
+  }
+  // docs/design/shared-by-category.md: without move_to_space, the category decides where it lives.
+  let picked = null;
+  if (!has(item, "move_to_space") && has(item, "category") && item.category !== null && item.category !== "") {
+    picked = findCategoryIn(c.allCategories, item.category, who, row.space_id);
+    if (!picked) return { error: `${t("mcp.errors.category")} ${listOf(c.allCategories, (x) => categoryLabel(x, who))}` };
+    if (picked.space_id !== row.space_id) {
+      const card = row.account_id ? row.account_space_id || row.space_id : null;
+      const to = movementSpace({ pot: row.pot_id ? row.space_id : null, account: card, category: picked.space_id, current: row.space_id }, sharedIn(who));
+      if (to !== picked.space_id) return { error: `${t("mcp.errors.categoryFixed")} ${listOf(inSpace(c.allCategories, row.space_id), categoryName)}` };
+      // Only who paid a shared movement can take it back out (docs/adr/0009-money-across-spaces.md).
+      if (sharedIn(who)(tx.space_id) && tx.created_by !== who.userId && card !== who.personal) return { error: t("mcp.errors.notYours") };
+      row.space_id = to;
+    }
   }
   const moved = row.space_id !== tx.space_id;
   if (has(item, "kind")) {
@@ -124,7 +138,7 @@ function editRows(item, c, who) {
   if (has(item, "category")) {
     if (item.category === null || item.category === "") row.category_id = null;
     else {
-      const cat = findCategory(cats, item.category);
+      const cat = picked ?? findCategory(cats, item.category);
       if (!cat) return { error: `${t("mcp.errors.category")} ${listOf(cats, categoryName)}` };
       row.category_id = cat.id;
     }
@@ -190,7 +204,7 @@ export const RECORD_WRITE_TOOLS = [
       const c = {
         ...data,
         byId: new Map(data.transactions.map((tx) => [tx.id, tx])),
-        allCategories: await rowsOf(db, who, "categories"),
+        allCategories: data.allCategories,
         allAccounts: data.accounts,
       };
       const errors = [];

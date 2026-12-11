@@ -93,7 +93,7 @@ test("movements: several edited at once, reviewed, moved to another space and de
   const moved = await data("update_transactions", { transactions: [{ id: "t2", move_to_space: "Casa" }, { id: "t1", move_to_space: "Casa" }] });
   const byId = Object.fromEntries(moved.updated.map((u) => [u.id, u]));
   assert.equal(byId.t2.category, null, "Viajes is only in the personal space");
-  assert.equal(byId.t1.category, "Comida", "the suggested categories are in every space");
+  assert.equal(byId.t1.category, null, "a new shared space starts without categories");
   const rows = (await pull()).transactions.filter((t) => t.id === "t2");
   assert.equal(rows.length, 2);
   assert.equal(rows.filter((t) => t.deleted).length, 1);
@@ -104,6 +104,33 @@ test("movements: several edited at once, reviewed, moved to another space and de
   assert.deepEqual(del.not_found, ["nope"]);
   assert.equal((await data("search_transactions", { query: "paypal" })).total, 0);
   assert.equal((await data("delete_transactions", { ids: ["t2"] })).deleted.length, 0, "deleting twice changes nothing");
+});
+
+test("a shared category decides where a movement lives (docs/design/shared-by-category.md)", async () => {
+  const { call, h, tool, data, pull } = await ready();
+  const casa = (await (await call("/api/spaces", { method: "POST", headers: h, body: { name: "Casa" } })).json()).id;
+  assert.equal((await call("/api/categories/default-groceries/share", { method: "POST", headers: h, body: {} })).status, 200);
+  const listed = (await data("list_categories")).categories.filter((c) => c.shared);
+  assert.deepEqual(listed.map((c) => c.name), ["Súper (compartida)"]);
+
+  // Adding: the personal «Súper» first; «(compartida)» picks the shared one, and it goes to Casa.
+  const mine = await data("add_transaction", { amount: "1000", category: "Súper", merchant: "Pali" });
+  const ours = await data("add_transaction", { amount: "2000", category: "Súper (compartida)", merchant: "Automercado" });
+  const stored = (await pull()).transactions;
+  assert.equal(stored.find((t) => t.id === mine.added.id).space_id !== casa, true);
+  assert.equal(stored.find((t) => t.id === ours.added.id).space_id, casa);
+
+  // Categorizing into the shared category moves the movement, card included.
+  await data("save_account", { name: "Visa", card: "1234" });
+  await data("update_transactions", { transactions: [{ id: "t3", account: "Visa" }] });
+  const done = await data("categorize_transaction", { transaction_id: "t3", category: "Súper (compartida)" });
+  assert.equal(done.categorized.category, "Súper (compartida)");
+  const t3 = (await pull()).transactions.filter((t) => t.id === "t3");
+  assert.deepEqual(t3.map((t) => [t.space_id === casa, Boolean(t.deleted)]).sort(), [[false, true], [true, false]]);
+  assert.ok(t3.find((t) => t.space_id === casa).account_space_id, "the personal card stays, pointing to its space");
+  // And back: the person who paid can pick a personal category again.
+  assert.equal((await tool("categorize_transaction", { transaction_id: "t3", category: "Comida" })).isError, undefined);
+  assert.equal((await pull()).transactions.find((t) => t.id === "t3" && !t.deleted).space_id !== casa, true);
 });
 
 test("pots: balance set, money in and out, expenses paid from savings, and removal", async () => {

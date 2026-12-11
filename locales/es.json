@@ -172,7 +172,8 @@
     "emoji": "Ícono",
     "customEmoji": "O escribe cualquier emoji",
     "color": "Color",
-    "suggestions": "Sugerencias para agregar"
+    "suggestions": "Sugerencias para agregar",
+    "sharedSuffix": "(compartida)"
   },
   "accounts": {
     "title": "Cuentas y tarjetas",
@@ -657,7 +658,9 @@
       "color": "El color debe ser #rrggbb, por ejemplo #4c8dff.",
       "potAccount": "Esa cuenta no es de este ahorro. Sus cuentas son:",
       "potNoAccounts": "Este ahorro no tiene cuentas; agrégalas con save_pot (accounts).",
-      "potBalanceAccount": "Este ahorro está en varias cuentas: di de cuál es el saldo con balance_account."
+      "potBalanceAccount": "Este ahorro está en varias cuentas: di de cuál es el saldo con balance_account.",
+      "categoryFixed": "Este movimiento sale de un ahorro o de una tarjeta de su espacio, así que su categoría tiene que ser de ese espacio:",
+      "notYours": "Este movimiento compartido lo pagó otra persona: solo puede llevar una categoría compartida."
     },
     "potAdjustment": "Saldo del ahorro"
   },

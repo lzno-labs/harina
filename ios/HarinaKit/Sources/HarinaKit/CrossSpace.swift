@@ -3,7 +3,7 @@ import Foundation
 
 /// Money that crosses spaces (docs/adr/0009-money-across-spaces.md), the same rules as
 /// public/insights.js: who paid a shared movement, each member's aporte, and the space a merchant
-/// went to last time (docs/design/one-view.md). Space ids here are the server's.
+/// lives (docs/design/shared-by-category.md). Space ids here are the server's.
 public enum CrossSpace {
     /// The member who paid a shared movement: the owner of the personal account it was charged to
     /// or, with no account, whoever added it. Paid with the space's own account: nobody.
@@ -86,16 +86,27 @@ public enum CrossSpace {
         return out
     }
 
-    /// The space where this merchant went last time: its server id, "" for the personal space, or nil
-    /// with no history.
-    public static func suggestSpace(_ txs: [TransactionDTO], merchant: String?) -> String? {
-        let k = MerchantKey.normalize(merchant)
-        guard !k.isEmpty else { return nil }
-        var best: TransactionDTO?
-        for t in txs where (t.deleted ?? 0) == 0 && MerchantKey.normalize(t.merchant) == k {
-            if let b = best, t.occurred_at <= b.occurred_at { continue }
-            best = t
+    /// The space a movement lives in (docs/design/shared-by-category.md): the pot's, else a shared
+    /// card's, else the category's, else the card's, else where it already is. Each value is a space
+    /// id or nil; `isShared` says whether a space is shared. Same rule as public/insights.js.
+    public static func movementSpace(pot: String? = nil, account: String? = nil, category: String? = nil, current: String,
+                                     isShared: (String) -> Bool) -> String {
+        if let pot { return pot }
+        if let account, isShared(account) { return account }
+        if let category { return category }
+        return account ?? current
+    }
+
+    /// A category across spaces: "<space>:<id>", as the decision model keys it.
+    public static func uid(_ space: String, _ id: String) -> String { "\(space):\(id)" }
+
+    /// The movements with their category keyed by space, so the same id in two spaces is two categories.
+    public static func keyedBySpace(_ txs: [TransactionDTO]) -> [TransactionDTO] {
+        txs.map { t in
+            guard let c = t.category_id else { return t }
+            var k = t
+            k.category_id = uid(t.space_id ?? "", c)
+            return k
         }
-        return best.map { $0.space_id ?? "" }
     }
 }

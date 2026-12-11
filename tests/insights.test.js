@@ -92,7 +92,7 @@ test("month projection adds fixed charges still due and variable spending at the
 
 // ---------- money across spaces (docs/adr/0009-money-across-spaces.md) ----------
 
-import { aporteLines, chargedTo, contributions, paidBy, planStatus, suggestSpace } from "../public/insights.js";
+import { aporteLines, chargedTo, contributions, keyedBySpace, movementSpace, paidBy, planStatus, SHARED_ACT_AT } from "../public/insights.js";
 
 const members = [{ id: "u-ana", personal: "p-ana" }, { id: "u-luis", personal: "p-luis" }];
 const casaTx = (over) => ({ id: over.id, space_id: "casa", kind: "expense", amount_minor: 1000, currency: "CRC", occurred_at: "2026-12-05T12:00:00Z", created_by: "u-ana", ...over });
@@ -129,13 +129,46 @@ test("the aporte line of a personal plan is the member's shared line, with what 
   assert.equal(st.actual[line.id], 2000);
 });
 
-test("a card's movements include those of other spaces charged to it; the merchant's last space is suggested", () => {
+test("a card's movements include those of other spaces charged to it", () => {
   const all = [
     { id: "1", space_id: "p-luis", account_id: "visa", merchant: "Super", occurred_at: "2026-12-01T10:00:00Z" },
     casaTx({ id: "2", account_id: "visa", account_space_id: "p-luis", merchant: "Súper", occurred_at: "2026-12-03T10:00:00Z" }),
     casaTx({ id: "3", account_id: "cuenta-casa" }),
   ];
   assert.deepEqual(chargedTo("p-luis", all).map((t) => t.id), ["1", "2"]);
-  assert.equal(suggestSpace(all, "SUPER"), "casa");
-  assert.equal(suggestSpace(all, "Farmacia"), null);
+});
+
+// ---------- sharing follows what you pick (docs/design/shared-by-category.md) ----------
+
+test("a movement lives where its pot, shared card or category is, else with its card", () => {
+  const shared = (id) => id === "casa";
+  assert.equal(movementSpace({ pot: "casa", account: "p-luis", category: "p-luis", current: "p-luis" }, shared), "casa", "the pot first");
+  assert.equal(movementSpace({ pot: "p-luis", category: "casa", current: "p-luis" }, shared), "p-luis", "a personal pot keeps it personal");
+  assert.equal(movementSpace({ account: "casa", category: "p-luis", current: "p-luis" }, shared), "casa", "a shared card");
+  assert.equal(movementSpace({ account: "p-luis", category: "casa", current: "p-luis" }, shared), "casa", "a personal card in a shared category");
+  assert.equal(movementSpace({ account: "p-luis", category: "p-luis", current: "casa" }, shared), "p-luis");
+  assert.equal(movementSpace({ account: "p-luis", current: "casa" }, shared), "p-luis", "no category: the card's space");
+  assert.equal(movementSpace({ current: "casa" }, shared), "casa", "nothing picked: where it is");
+});
+
+test("one model over every space; a shared category needs more confidence to act", () => {
+  const txs = [];
+  const day = (i) => `2026-10-${String(1 + (i % 28)).padStart(2, "0")}T12:00:00Z`;
+  for (let i = 0; i < 40; i++) txs.push({ id: `s${i}`, space_id: "casa", kind: "expense", category_id: "groceries", merchant: "Super Uno", occurred_at: day(i) });
+  for (let i = 0; i < 40; i++) txs.push({ id: `p${i}`, space_id: "p-luis", kind: "expense", category_id: "groceries", merchant: "Farmacia Sol", occurred_at: day(i) });
+  for (let i = 0; i < 39; i++) txs.push({ id: `x${i}`, space_id: "casa", kind: "expense", category_id: "groceries", merchant: "Farmacia Sol", occurred_at: day(i) });
+  const keyed = keyedBySpace(txs);
+  const active = new Set(["casa:groceries", "p-luis:groceries"]);
+  const model = trainCategoryModel(keyed, active);
+  assert.equal(model.classes.size, 2, "the same id in two spaces is two categories");
+  const loose = { threshold: 0.5 };
+  const shared = new Set(["casa:groceries"]);
+  const d = decide(model, loose, { merchant: "Super Uno" }, shared);
+  assert.equal(d.categoryId, "casa:groceries");
+  assert.equal(d.band, d.confidence >= SHARED_ACT_AT ? "act" : "suggest");
+  const weak = decide(model, loose, { merchant: "Farmacia Sol" }, new Set(["p-luis:groceries"]));
+  assert.equal(weak.categoryId, "p-luis:groceries");
+  assert.ok(weak.confidence < SHARED_ACT_AT && weak.confidence >= 0.5);
+  assert.equal(weak.band, "suggest", "below the shared bar it only suggests");
+  assert.equal(decide(model, loose, { merchant: "Farmacia Sol" }).band, "act", "a personal category acts at the calibrated bar");
 });

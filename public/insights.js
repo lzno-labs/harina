@@ -125,12 +125,20 @@ export function calibrate(txs, activeIds) {
   return { threshold: null, cases: cases.length, accuracy, precision: null, coverage: 0 };
 }
 
-/** Bands: act (assign automatically), suggest (highlight in review) or ask. */
-export function decide(model, calibration, state) {
+/** Confidence a shared category needs before it is assigned on its own: a mistake shows the movement to someone else. */
+export const SHARED_ACT_AT = 0.9;
+
+/**
+ * Bands: act (assign automatically), suggest (highlight in review) or ask. `shared` holds the
+ * categories that are shared with someone (docs/design/shared-by-category.md): acting on one of
+ * them needs at least SHARED_ACT_AT.
+ */
+export function decide(model, calibration, state, shared = null) {
   const r = predict(model, state);
   const top = r.ranked[0];
   let band = "ask";
-  if (top && calibration.threshold !== null && r.knownMerchant && r.confidence >= calibration.threshold) band = "act";
+  const bar = calibration.threshold === null ? null : top && shared?.has(top.id) ? Math.max(calibration.threshold, SHARED_ACT_AT) : calibration.threshold;
+  if (top && bar !== null && r.knownMerchant && r.confidence >= bar) band = "act";
   else if (top && r.merchantSignal && r.confidence >= SUGGEST_AT) band = "suggest";
   return { band, categoryId: top?.id ?? null, confidence: r.confidence, ranked: r.ranked };
 }
@@ -656,14 +664,22 @@ export function chargedTo(spaceId, allTxs) {
   return allTxs.filter((t) => (t.space_id === spaceId && !t.account_space_id) || t.account_space_id === spaceId);
 }
 
-/** The space where this merchant went last time, or null (docs/design/one-view.md). */
-export function suggestSpace(allTxs, merchant) {
-  const k = merchantKey(merchant);
-  if (!k) return null;
-  let best = null;
-  for (const t of allTxs) {
-    if (t.deleted || merchantKey(t.merchant) !== k) continue;
-    if (!best || t.occurred_at > best.occurred_at) best = t;
-  }
-  return best?.space_id ?? null;
+// ---------- where a movement lives (docs/design/shared-by-category.md) ----------
+
+/** A category, account or pot across spaces: "<space>:<id>", as the model and the lists key them. */
+export const uidOf = (spaceId, id) => (id ? `${spaceId}:${id}` : null);
+
+/** The movements with their category keyed by space, so the same id in two spaces is two categories. */
+export const keyedBySpace = (txs) => txs.map((t) => (t.category_id ? { ...t, category_id: uidOf(t.space_id, t.category_id) } : t));
+
+/**
+ * The space a movement lives in: the pot's, else a shared card's, else the category's, else the
+ * card's, else where it already is (a new one: the personal space). Each value is a space id or
+ * null; `isShared(id)` says whether a space is shared.
+ */
+export function movementSpace({ pot = null, account = null, category = null, current }, isShared) {
+  if (pot) return pot;
+  if (account && isShared(account)) return account;
+  if (category) return category;
+  return account ?? current;
 }
