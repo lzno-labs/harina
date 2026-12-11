@@ -38,16 +38,19 @@ enum AppleIntelligence {
 
     /// The category Apple Intelligence picks for a payment, by name from the person's own list, or nil.
     @MainActor
+    /// `label` names each category (a shared one says so) and `key` gives the id to return.
     static func guess(merchant: String?, amount: String, categories: [CategoryItem],
-                      examples: [(merchant: String, category: String)]) async -> (id: String, sure: Bool)? {
+                      examples: [(merchant: String, category: String)],
+                      key: (CategoryItem) -> String = { $0.id },
+                      label: (CategoryItem) -> String = { $0.displayName }) async -> (id: String, sure: Bool)? {
         let merchant = (merchant ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         guard !merchant.isEmpty, categories.count >= 2, status == .available else { return nil }
-        let names = categories.map(\.displayName)
+        let names = categories.map(label)
         let prompt = Self.prompt(merchant: merchant, amount: amount, names: names, examples: examples)
         guard let g = await run(prompt) else { return nil }
-        let key = MerchantKey.normalize(g.name)
-        guard let c = categories.first(where: { MerchantKey.normalize($0.displayName) == key }) else { return nil }
-        return (c.id, g.sure)
+        let wanted = MerchantKey.normalize(g.name)
+        guard let c = categories.first(where: { MerchantKey.normalize(label($0)) == wanted }) else { return nil }
+        return (key(c), g.sure)
     }
 
     static let instructions = """

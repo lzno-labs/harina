@@ -91,6 +91,7 @@ struct SpacesView: View {
     @State private var renameText = ""
     @State private var failed: LocalizedStringKey?
     @State private var working = false
+    @State private var chooseCategories = false
 
     private var me: SpaceInfo.Member? { sync.spaces.first?.members.first(where: \.me) }
 
@@ -137,6 +138,8 @@ struct SpacesView: View {
                     run {
                         _ = try await sync.createSpace(name: name)
                         newSpace = ""
+                        // A shared space starts without categories: the person picks which to share.
+                        chooseCategories = true
                     }
                 }
                 .disabled(newSpace.trimmingCharacters(in: .whitespaces).isEmpty || working)
@@ -156,6 +159,9 @@ struct SpacesView: View {
         .navigationTitle("spaces.title")
         .onAppear { myName = me?.name ?? "" }
         .task { try? await sync.refreshSpaces() }
+        .navigationDestination(isPresented: $chooseCategories) {
+            CategoriesPage(note: "spaces.chooseCategories").environmentObject(sync)
+        }
         .sheet(isPresented: Binding(get: { invite != nil }, set: { if !$0 { invite = nil } })) {
             if let invite { InviteSheet(space: invite.space, code: invite.code) }
         }

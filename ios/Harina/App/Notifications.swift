@@ -23,15 +23,18 @@ enum PaymentNotifier {
         return s.authorizationStatus == .authorized || s.authorizationStatus == .provisional
     }
 
-    /// Offers the most likely categories for a payment that harina could not categorize on its own.
+    /// Offers the most likely categories for a payment that harina could not categorize on its own:
+    /// personal or shared, a shared one with 👥 (docs/design/shared-by-category.md). Actions carry the
+    /// category's uid, "<space>:<id>".
     @MainActor
     static func askCategory(for dto: TransactionDTO, ranked: [CategoryItem]) async {
         guard enabled, await authorized() else { return }
         let center = UNUserNotificationCenter.current()
         let picks = Array(ranked.prefix(NotificationIds.maxButtons))
-        let categoryId = NotificationIds.category(for: picks.map(\.id))
+        let categoryId = NotificationIds.category(for: picks.map(\.uid))
         var actions = picks.map { c in
-            UNNotificationAction(identifier: NotificationIds.action(for: c.id), title: "\(Looks.of(c).glyph) \(c.displayName)", options: [])
+            let shared = Spaces.multi && Spaces.isShared(c.space) ? " 👥" : ""
+            return UNNotificationAction(identifier: NotificationIds.action(for: c.uid), title: "\(Looks.of(c).glyph) \(c.displayName)\(shared)", options: [])
         }
         actions.append(UNNotificationAction(identifier: NotificationIds.other, title: L("notify.other"), options: [.foreground]))
         let category = UNNotificationCategory(identifier: categoryId, actions: actions, intentIdentifiers: [], options: [])
@@ -77,6 +80,21 @@ enum PaymentNotifier {
 
 /// Receives notification actions, also when harina was not running.
 final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCenterDelegate {
+    /// A category picked in the notification. A shared one moves the movement to its space; if that
+    /// can not happen now (no signal), it waits in «Por revisar» with that category first.
+    @MainActor
+    static func pick(_ categoryId: String, movementId: String) async {
+        let context = Store.container.mainContext
+        let id = movementId
+        guard let m = try? context.fetch(FetchDescriptor<Movement>(predicate: #Predicate { $0.id == id })).first else { return }
+        // Older notifications carry a plain id: a category of the movement's own space.
+        let uid = categoryId.contains(":") ? categoryId : Spaces.uid(m.space, categoryId)
+        if !(await Placement.apply(uid, to: m, context: context)) {
+            m.suggestedCategoryId = uid
+            try? context.save()
+        }
+    }
+
     func application(_ application: UIApplication, didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil) -> Bool {
         UNUserNotificationCenter.current().delegate = self
         return true
@@ -90,16 +108,7 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
         let info = response.notification.request.content.userInfo
         guard let movementId = info[NotificationIds.movementKey] as? String else { return }
         if let categoryId = NotificationIds.categoryId(fromAction: response.actionIdentifier) {
-            await MainActor.run {
-                let context = Store.container.mainContext
-                let id = movementId
-                if let m = try? context.fetch(FetchDescriptor<Movement>(predicate: #Predicate { $0.id == id })).first {
-                    m.setCategory(byPerson: categoryId)
-                    m.touch()
-                    try? context.save()
-                }
-            }
-            await SyncService.shared.sync()
+            await Self.pick(categoryId, movementId: movementId)
         } else if response.actionIdentifier != UNNotificationDismissActionIdentifier {
             // "Otra…" or a tap on the notification: open harina on "Por revisar".
             UserDefaults.standard.set(true, forKey: "openReview")

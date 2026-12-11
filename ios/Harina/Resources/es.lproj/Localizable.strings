@@ -243,6 +243,21 @@
 "categories.confirmDeleteShort" = "Los movimientos de esta categoría quedan sin categoría.";
 "categories.manage" = "Elegir y editar categorías";
 "categories.count %lld" = "%lld activas";
+"categories.yours" = "Tuyas";
+"categories.sharedWith" = "Compartidas con %@";
+"categories.sharedIn" = "Compartidas en %@";
+"categories.sharedSuffix" = "(compartida)";
+"categories.share" = "Compartir";
+"categories.shareTitle" = "Compartir «%@»";
+"categories.shareWhere" = "Con qué espacio";
+"categories.shareNew" = "Crear una «%@» compartida nueva";
+"categories.shareNewHint" = "La tuya se queda como está, con su historia. Lo que anoten en la nueva lo ve %@.";
+"categories.shareHistory" = "Compartir «%1$@» con sus %2$lld gastos";
+"categories.shareHistoryOne" = "Compartir «%@» con su gasto";
+"categories.shareHistoryHint" = "%@ va a ver esos gastos. Los que salieron de un ahorro se quedan contigo.";
+"categories.sharedEmpty" = "Todavía no comparten ninguna categoría. Toca una para agregarla, o comparte una de las tuyas.";
+"categories.sharedHint" = "Lo que anoten en estas categorías lo ven todos en este espacio. Mantén presionado para editar.";
+"categories.shareHint" = "Toca para quitar o agregar. Mantén presionado para editar o compartir con un espacio.";
 
 "category.coffee" = "Café";
 "category.utilities" = "Servicios (luz, agua, internet)";
@@ -403,7 +418,7 @@
 "spaces.joinTitle" = "Unirme con un código";
 "spaces.joinCode" = "Código de invitación";
 "spaces.join" = "Unirme";
-"spaces.hint" = "Lo de tu espacio Personal solo lo ves tú. En un espacio compartido, sus miembros ven y anotan juntos. Cada tarjeta pertenece a un espacio: sus pagos con Apple Pay caen ahí. Desliza un espacio para salir o borrarlo.";
+"spaces.hint" = "Lo de tu espacio Personal solo lo ves tú. Lo que anotes en una categoría, tarjeta o ahorro compartido lo ven todos los miembros de ese espacio. Desliza un espacio para salir o borrarlo.";
 "spaces.rename" = "Cambiar nombre";
 "spaces.save" = "Guardar";
 "spaces.delete" = "Borrar espacio";
@@ -412,15 +427,16 @@
 "spaces.confirmLeave %@" = "¿Salir de «%@»? Lo que anotaste se queda para los demás.";
 "spaces.failed" = "No se pudo. Revisa tu conexión y vuelve a intentar.";
 "spaces.failedCode" = "El código no es válido, ya se usó o venció.";
-"spaces.moveTo" = "Mover a otro espacio";
 "spaces.moveFailed" = "No se pudo mover. Necesitas conexión.";
 "spaces.seenBy" = "Lo ve %@";
 "spaces.onlyYou" = "Solo tú";
 "spaces.cardOf" = "Tarjeta de %@";
 "spaces.all" = "Todo";
-"spaces.where" = "Dónde va";
 "spaces.firstShared" = "Esto va a %1$@. %2$@: va a ver el monto, el comercio y la nota. ¿Sigues?";
 "spaces.firstSharedYes" = "Sí, sigo";
+"spaces.backToPersonal" = "Ahora es solo tuyo. %@ ya lo había visto.";
+"spaces.backToPersonalYes" = "Sí, solo mío";
+"spaces.chooseCategories" = "Listo. Ahora elige qué categorías compartir: mantén presionada una de las tuyas o toca una sugerencia.";
 "app.done" = "Listo";
 "legal.before" = "Al crear tu cuenta aceptas los ";
 "legal.terms" = "términos de uso";
@@ -833,5 +849,3 @@
 
 /* One view for every space (docs/design/one-view.md) */
 "home.put %@ %@" = "pusiste %1$@ de %2$@";
-"form.yourCard" = "Tu tarjeta: %@";
-"form.yourCardHint" = "Solo tú ves su nombre y su saldo; los demás ven «Tarjeta de» y tu nombre.";

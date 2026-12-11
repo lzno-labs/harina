@@ -18,34 +18,47 @@ struct MovementForm: View {
     @Query(filter: #Predicate<Movement> { $0.deleted == false }) private var allMovements: [Movement]
     @Environment(\.harinaSpace) private var spaceM
 
-    /// Where a new movement goes (docs/design/one-view.md): what the person picked, else the space the
-    /// merchant went to last time, else the screen's space.
-    @State private var chosenSpace: String?
-    @State private var spacePicked = false
-    private var here: String { movement?.space ?? chosenSpace ?? Spaces.valid(spaceM) }
-    private var categories: [CategoryItem] { allCategories.inSpace(here) }
-    private var accounts: [AccountItem] { allAccounts.inSpace(here) }
-    /// In a shared space the person's own cards are offered too (docs/adr/0009-money-across-spaces.md).
-    private var ownAccounts: [AccountItem] { Spaces.isShared(here) ? allAccounts.inSpace("") : [] }
-    private var movements: [Movement] { allMovements.inSpace(here) }
-    /// The chosen account is one of the person's own, from their personal space.
-    @State private var accountIsMine = false
+    // docs/design/shared-by-category.md: there is no «where does it go». A movement lives where its pot,
+    // a shared card or its category is; the form shows every category, card and pot.
+    /// The space of the screen, for a new movement with nothing picked yet.
+    private var start: String { movement?.space ?? Spaces.valid(spaceM) }
+    private var category: CategoryItem? { categoryUid.flatMap { u in allCategories.first { $0.uid == u } } }
+    private var account: AccountItem? { accountId.flatMap { id in allAccounts.first { $0.id == id } } }
+    private var pot: PotItem? { potUid.flatMap { u in allPots.first { $0.uid == u } } }
+    /// Someone else's shared movement stays in its space; only who paid it can take it out.
+    private var locked: String? { movement.flatMap { m in Spaces.isShared(m.space) && !Placement.isMine(m) ? m.space : nil } }
+    /// A pot or a shared card fixes the space; then only that space's categories fit.
+    private var fixed: String? { locked ?? pot?.space ?? account.flatMap { Spaces.isShared($0.space) ? $0.space : nil } }
+    private var here: String {
+        locked ?? CrossSpace.movementSpace(pot: pot?.space, account: account?.space, category: category?.space, current: start,
+                                           isShared: Spaces.isShared)
+    }
+    /// The movement was paid with someone else's card: shown, kept, never changed here.
+    private var foreignCard: String? {
+        guard let m = movement, m.accountId != nil, account == nil || keepsForeign else { return nil }
+        return Spaces.cardOf(m)
+    }
+    @State private var keepsForeign = false
     /// The first time something goes to a shared space, Harina says who will see it.
     @State private var confirmShared = false
     @State private var sharedOK = false
-    @State private var pendingMove: String?
+    /// Taking a shared movement back out: the others already saw it.
+    @State private var confirmPrivate = false
+    @State private var privateOK = false
 
     @State private var kind = "expense"
     @State private var amount = ""
     @State private var currency = AppSettings.defaultCurrency
-    @State private var categoryId: String?
+    /// The picked category's uid, "<space>:<id>".
+    @State private var categoryUid: String?
     @State private var accountId: String?
     @State private var date = Date()
     @State private var merchant = ""
     @State private var note = ""
     @State private var invalid = false
     @State private var moveFailed = false
-    @State private var potId: String?
+    /// The pot's uid.
+    @State private var potUid: String?
     /// With a pot in several accounts, which of them the money comes from (docs/design/pot-accounts.md).
     @State private var potAccountId: String?
     /// The category was set by the decision model, not by the person (shown with ✨, `category_auto` 1).
@@ -56,16 +69,17 @@ struct MovementForm: View {
     /// Which field has the keyboard; the keyboard bar moves between them and hides it.
     private enum Field: Hashable { case amount, merchant, note }
     @FocusState private var focus: Field?
-    /// Built once per screen: the model is retrained from all labels, so not on every keystroke.
+    /// Built once per screen over every space: the model is retrained from all labels, so not on every keystroke.
     @State private var brain: Brain?
 
     private let columns = [GridItem(.adaptive(minimum: 82), spacing: 8)]
 
     var body: some View {
+        let f = fixed
         let suggestion: CategoryItem? = {
-            guard categoryId == nil, let brain else { return nil }
-            let d = brain.model.decide(brain.calibration, DecisionState(merchant: merchant, card: nil, amountMinor: nil, currency: currency))
-            return d.band == .ask ? nil : brain.category(d.categoryId)
+            guard categoryUid == nil, let brain else { return nil }
+            let d = brain.decide(DecisionState(merchant: merchant, card: nil, amountMinor: nil, currency: currency))
+            return d.band == .ask ? nil : brain.category(d.categoryId).flatMap { f == nil || $0.space == f ? $0 : nil }
         }()
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
@@ -75,29 +89,21 @@ struct MovementForm: View {
                 }
                 .pickerStyle(.segmented)
 
-                if movement == nil && Spaces.multi && Spaces.valid(spaceM).isEmpty {
-                    field("spaces.where") {
-                        Picker("spaces.where", selection: Binding(get: { here }, set: { pick($0, byPerson: true) })) {
-                            ForEach(Spaces.all, id: \.self) { sp in Text(verbatim: Spaces.name(sp)).tag(sp) }
-                        }
-                        .pickerStyle(.segmented)
-                        Label(Spaces.whoSees(here), systemImage: here.isEmpty ? "lock.fill" : "person.2.fill")
-                            .font(.caption).foregroundStyle(.secondary)
-                    }
-                } else if Spaces.isShared(here) {
-                    Label(Spaces.whoSees(here), systemImage: "person.2.fill").font(.caption).foregroundStyle(.secondary)
+                let pots = allPots.filter { p in
+                    let g = locked ?? account.flatMap { Spaces.isShared($0.space) ? $0.space : nil }
+                    return g == nil || p.space == g
                 }
-
-                let pots = allPots.inSpace(here)
                 if !pots.isEmpty && kind == "expense" {
-                    Picker(selection: $potId) {
+                    Picker(selection: Binding(get: { potUid }, set: { u in withAnimation(.snappy) { potUid = u; potAccountId = nil; fitCategory() } })) {
                         Text("pots.notFromSavings").tag(String?.none)
-                        ForEach(pots, id: \.uid) { p in Text(verbatim: p.name).tag(Optional(p.id)) }
+                        ForEach(pots, id: \.uid) { p in
+                            Text(verbatim: Spaces.isShared(p.space) ? "\(p.name) · \(Spaces.name(p.space))" : p.name).tag(Optional(p.uid))
+                        }
                     } label: {
                         Label("pots.payWith", systemImage: "banknote")
                     }
                     .pickerStyle(.menu)
-                    if let pot = pots.first(where: { $0.id == potId }) { potAccountPicker(pot) }
+                    if let pot { potAccountPicker(pot) }
                 }
 
                 VStack(spacing: 10) {
@@ -119,6 +125,12 @@ struct MovementForm: View {
                     if let raw = movement?.rawAmount {
                         Text("review.rawAmount \(raw)").font(.caption).foregroundStyle(.secondary)
                     }
+                    // «Solo tú» or «Lo ve Ana», following what is picked.
+                    if Spaces.multi {
+                        Label(Spaces.whoSees(here), systemImage: Spaces.isShared(here) ? "person.2.fill" : "lock.fill")
+                            .font(.caption).foregroundStyle(.secondary)
+                            .animation(.snappy, value: here)
+                    }
                 }
                 .frame(maxWidth: .infinity)
                 .padding(.vertical, 8)
@@ -128,86 +140,52 @@ struct MovementForm: View {
                         .focused($focus, equals: .merchant)
                         .submitLabel(.next)
                         .onSubmit { focus = .note }
-                        .onChange(of: merchant) { _, _ in
-                            learnSpace()
-                            preselect()
-                        }
+                        .onChange(of: merchant) { _, _ in preselect() }
                         .padding(13)
                         .background(Theme.fill, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
                 }
 
                 field("form.category") {
-                    LazyVGrid(columns: columns, spacing: 8) {
-                        ForEach(categories.sorted { $0.displayName < $1.displayName }) { c in
-                            let selected = categoryId == c.id
-                            Button {
-                                withAnimation(.snappy) {
-                                    categoryId = selected && !autoPicked ? nil : c.id
-                                    autoPicked = false
-                                }
-                            } label: {
-                                VStack(spacing: 6) {
-                                    Tile(look: Looks.of(c), size: 36)
-                                    Text(c.displayName).font(.caption.weight(.semibold)).lineLimit(1).minimumScaleFactor(0.8)
-                                }
-                                .frame(maxWidth: .infinity)
-                                .padding(.vertical, 10)
-                                .background(Theme.fill, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-                                .overlay {
-                                    RoundedRectangle(cornerRadius: 16, style: .continuous)
-                                        .strokeBorder(selected ? Color(hex: 0xFF6A4D) : .clear, lineWidth: 2)
-                                }
-                                .overlay(alignment: .topTrailing) {
-                                    if suggestion?.id == c.id || (autoPicked && categoryId == c.id) {
-                                        Label("form.suggestedShort", systemImage: "sparkles")
-                                            .font(.caption2.weight(.heavy))
-                                            .foregroundStyle(.white)
-                                            .padding(.horizontal, 6).padding(.vertical, 2)
-                                            .background(Theme.brandHorizontal, in: Capsule())
-                                            .offset(x: 4, y: -7)
-                                    }
-                                }
+                    VStack(alignment: .leading, spacing: 12) {
+                        ForEach(sections(f)) { section in
+                            if let title = section.title {
+                                Label(title, systemImage: section.shared ? "person.2.fill" : "person.fill")
+                                    .font(.caption.weight(.semibold)).foregroundStyle(.secondary)
                             }
-                            .buttonStyle(.plain)
+                            LazyVGrid(columns: columns, spacing: 8) {
+                                ForEach(section.categories, id: \.uid) { c in categoryButton(c, suggestion: suggestion) }
+                            }
                         }
                     }
                 }
 
-                let foreign = movement.flatMap { m in m.accountSpace != nil && !accountIsMine ? Spaces.cardOf(m) : nil }
-                if !accounts.isEmpty || !ownAccounts.isEmpty || foreign != nil {
+                let accounts = allAccounts.filter { a in
+                    let g = locked ?? pot?.space
+                    return g == nil || a.space == g || a.space.isEmpty
+                }.sorted { ($0.space.isEmpty ? 0 : 1, $0.name) < ($1.space.isEmpty ? 0 : 1, $1.name) }
+                if !accounts.isEmpty || foreignCard != nil {
                     field("form.account") {
                         ScrollView(.horizontal, showsIndicators: false) {
                             HStack(spacing: 8) {
                                 // Someone else's card: shown, without its details.
-                                if let foreign {
-                                    Button {} label: { Label(foreign, systemImage: "creditcard") }
+                                if let foreignCard {
+                                    Button {} label: { Label(foreignCard, systemImage: "creditcard") }
                                         .buttonStyle(ChipStyle(selected: true))
                                         .disabled(true)
                                 }
                                 ForEach(accounts) { a in
                                     Button {
-                                        let on = !(accountId == a.id && !accountIsMine)
-                                        accountId = on ? a.id : nil
-                                        accountIsMine = false
+                                        withAnimation(.snappy) {
+                                            accountId = accountId == a.id ? nil : a.id
+                                            keepsForeign = false
+                                            fitCategory()
+                                        }
                                     } label: {
-                                        Label(a.name, systemImage: "creditcard")
+                                        Label(a.name, systemImage: Spaces.isShared(a.space) ? "person.2.fill" : "creditcard")
                                     }
-                                    .buttonStyle(ChipStyle(selected: accountId == a.id && !accountIsMine))
-                                }
-                                ForEach(ownAccounts) { a in
-                                    Button {
-                                        let on = !(accountId == a.id && accountIsMine)
-                                        accountId = on ? a.id : nil
-                                        accountIsMine = on
-                                    } label: {
-                                        Label(String(format: L("form.yourCard"), a.name), systemImage: "creditcard")
-                                    }
-                                    .buttonStyle(ChipStyle(selected: accountId == a.id && accountIsMine))
+                                    .buttonStyle(ChipStyle(selected: accountId == a.id && !keepsForeign))
                                 }
                             }
-                        }
-                        if !ownAccounts.isEmpty {
-                            Text("form.yourCardHint").font(.caption).foregroundStyle(.secondary)
                         }
                     }
                 }
@@ -258,18 +236,6 @@ struct MovementForm: View {
                 Button("app.done") { focus = nil }.fontWeight(.semibold)
             }
             if movement != nil {
-                if let m = movement, sync.spaces.count > 1 {
-                    ToolbarItem(placement: .topBarTrailing) {
-                        Menu {
-                            ForEach(sync.spaces.filter { Spaces.local($0.id) != m.space }) { sp in
-                                Button(Spaces.name(Spaces.local(sp.id))) {
-                                    let to = Spaces.local(sp.id)
-                                    if SharedOnce.needed(to) { pendingMove = to } else { move(m, to: to) }
-                                }
-                            }
-                        } label: { Label("spaces.moveTo", systemImage: "arrow.left.arrow.right") }
-                    }
-                }
                 ToolbarItem(placement: .topBarTrailing) {
                     Button(role: .destructive) { confirmDelete = true } label: { Label("form.delete", systemImage: "trash") }
                         .tint(Theme.spend)
@@ -278,20 +244,18 @@ struct MovementForm: View {
         }
         .alert("form.invalidAmount", isPresented: $invalid) {}
         .alert("spaces.moveFailed", isPresented: $moveFailed) {}
-        .alert(Text(verbatim: SharedOnce.message(pendingMove ?? here)), isPresented: Binding(
-            get: { confirmShared || pendingMove != nil },
-            set: { if !$0 { confirmShared = false; pendingMove = nil } })) {
+        .alert(Text(verbatim: SharedOnce.message(here)), isPresented: $confirmShared) {
             Button("spaces.firstSharedYes") {
-                let to = pendingMove ?? here
-                SharedOnce.seen(to)
-                if let m = movement, let target = pendingMove {
-                    pendingMove = nil
-                    move(m, to: target)
-                } else {
-                    confirmShared = false
-                    sharedOK = true
-                    save()
-                }
+                SharedOnce.seen(here)
+                sharedOK = true
+                save()
+            }
+            Button("app.cancel", role: .cancel) {}
+        }
+        .alert(Text(verbatim: String(format: L("spaces.backToPersonal"), Spaces.others(movement?.space ?? ""))), isPresented: $confirmPrivate) {
+            Button("spaces.backToPersonalYes") {
+                privateOK = true
+                save()
             }
             Button("app.cancel", role: .cancel) {}
         }
@@ -305,43 +269,72 @@ struct MovementForm: View {
         .sensoryFeedback(.success, trigger: saved)
         .onAppear {
             load()
-            brain = Smart.brain(movements: movements, categories: categories)
+            brain = Smart.everywhere(movements: allMovements, categories: allCategories)
         }
     }
 
-    /// Another space for a new movement: its categories, cards and history change with it.
-    private func pick(_ sp: String, byPerson: Bool) {
-        guard sp != here else { return }
-        let name = categories.first { $0.id == categoryId }?.displayName
-        withAnimation(.snappy) {
-            chosenSpace = sp
-            if byPerson { spacePicked = true }
-            // The same category there, by name; else none.
-            categoryId = name.flatMap { n in allCategories.inSpace(sp).first { $0.displayName == n }?.id }
-            autoPicked = autoPicked && categoryId != nil
-            if !accountIsMine || !Spaces.isShared(sp) { accountId = nil; accountIsMine = false }
-            potId = nil; potAccountId = nil
+    /// The categories to pick from: the person's own first, then each shared space's, or only the
+    /// space a pot, a shared card or the payer fixed.
+    private struct Section: Identifiable {
+        var space: String
+        var title: String?
+        var shared: Bool
+        var categories: [CategoryItem]
+        var id: String { space }
+    }
+
+    private func sections(_ only: String?) -> [Section] {
+        let spaces = only.map { [$0] } ?? Spaces.all
+        return spaces.compactMap { sp in
+            let list = allCategories.inSpace(sp).sorted { $0.displayName < $1.displayName }
+            guard !list.isEmpty else { return nil }
+            let shared = Spaces.isShared(sp)
+            let title: String? = !Spaces.multi ? nil
+                : shared ? Spaces.sharedTitle(sp)
+                : only == nil ? L("categories.yours") : nil
+            return Section(space: sp, title: title, shared: shared, categories: list)
         }
-        brain = Smart.brain(movements: allMovements.inSpace(sp), categories: allCategories.inSpace(sp))
     }
 
-    /// The space this merchant went to last time, until the person picks one.
-    private func learnSpace() {
-        guard movement == nil, !spacePicked, Spaces.multi, Spaces.valid(spaceM).isEmpty,
-              let guess = CrossSpace.suggestSpace(allMovements.map(\.dto), merchant: merchant) else { return }
-        let sp = Spaces.local(guess)
-        if Spaces.all.contains(sp) { pick(sp, byPerson: false) }
-    }
-
-    private func move(_ m: Movement, to: String) {
-        Task {
-            do {
-                try await sync.move(m, to: to)
-                dismiss()
-            } catch {
-                moveFailed = true
+    private func categoryButton(_ c: CategoryItem, suggestion: CategoryItem?) -> some View {
+        let selected = categoryUid == c.uid
+        return Button {
+            withAnimation(.snappy) {
+                categoryUid = selected && !autoPicked ? nil : c.uid
+                autoPicked = false
+            }
+        } label: {
+            VStack(spacing: 6) {
+                Tile(look: Looks.of(c), size: 36)
+                Text(c.displayName).font(.caption.weight(.semibold)).lineLimit(1).minimumScaleFactor(0.8)
+            }
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 10)
+            .background(Theme.fill, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+            .overlay {
+                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                    .strokeBorder(selected ? Color(hex: 0xFF6A4D) : .clear, lineWidth: 2)
+            }
+            .overlay(alignment: .topTrailing) {
+                if suggestion?.uid == c.uid || (autoPicked && selected) {
+                    Label("form.suggestedShort", systemImage: "sparkles")
+                        .font(.caption2.weight(.heavy))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 6).padding(.vertical, 2)
+                        .background(Theme.brandHorizontal, in: Capsule())
+                        .offset(x: 4, y: -7)
+                }
             }
         }
+        .buttonStyle(.plain)
+    }
+
+    /// When a pot or a shared card fixes the space, a category of another space becomes the one with
+    /// its name there, or none.
+    private func fitCategory() {
+        guard let f = fixed, let c = category, c.space != f else { return }
+        categoryUid = allCategories.inSpace(f).first { MerchantKey.normalize($0.displayName) == MerchantKey.normalize(c.displayName) }?.uid
+        autoPicked = autoPicked && categoryUid != nil
     }
 
     private func field<Content: View>(_ title: LocalizedStringKey, @ViewBuilder content: () -> Content) -> some View {
@@ -373,16 +366,18 @@ struct MovementForm: View {
             if let p = prefill {
                 merchant = p.name
                 currency = p.currency ?? currency
-                categoryId = p.category_id
+                // A reminder belongs to a space: its category is that space's.
+                categoryUid = p.category_id.map { Spaces.uid(start, $0) }
                 accountId = p.account_id
                 if let a = p.amount_minor { amount = Formatting.editable(a, currency) }
             }
             if prefill?.amount_minor == nil { focus = .amount }
             return
         }
-        potId = m.potId; potAccountId = m.potAccountId
-        kind = m.kind; currency = m.currency; categoryId = m.categoryId; accountId = m.accountId
-        accountIsMine = m.accountSpace == "" && Spaces.isShared(m.space)
+        potUid = m.potId.map { Spaces.uid(m.space, $0) }; potAccountId = m.potAccountId
+        kind = m.kind; currency = m.currency; categoryUid = m.categoryId.map { Spaces.uid(m.space, $0) }
+        accountId = m.accountId
+        keepsForeign = m.accountId != nil && account == nil
         date = m.occurredAt; merchant = m.merchant ?? ""; note = m.note ?? ""
         amount = m.needsReview && m.amountMinor == 0 ? "" : Formatting.editable(m.amountMinor, m.currency)
     }
@@ -392,60 +387,83 @@ struct MovementForm: View {
             invalid = true
             return
         }
-        if movement == nil && !sharedOK && SharedOnce.needed(here) {
+        let target = here
+        if target != movement?.space && !sharedOK && SharedOnce.needed(target) {
             confirmShared = true
             return
         }
+        if let m = movement, target != m.space, Spaces.isShared(m.space), !Spaces.isShared(target), !privateOK {
+            confirmPrivate = true
+            return
+        }
         sharedOK = false
+        privateOK = false
         let m = movement ?? { () -> Movement in
             let dto = TransactionDTO(id: UUID().uuidString, kind: kind, amount_minor: 0, currency: currency, source: "manual",
                                      occurred_at: ISODate.string(date), updated_at: SyncRules.now(),
-                                     space_id: Spaces.wire(here))
+                                     space_id: Spaces.wire(target))
             let new = Movement(dto, dirty: true)
             context.insert(new)
             return new
         }()
+        // An existing movement that changes space moves on the server first; it is restored if that fails.
+        let moving = movement != nil && target != m.space
+        let before = m.dto
         m.kind = kind
         m.amountMinor = parsed.minor
         m.currency = currency
+        let catId = category.flatMap { $0.space == target ? $0.id : nil }
         if movement == nil && autoPicked {
-            m.categoryId = categoryId
-            m.categoryAuto = 1
+            m.categoryId = catId
+            m.categoryAuto = catId == nil ? 0 : 1
         } else {
-            m.setCategory(byPerson: categoryId)
+            m.setCategory(byPerson: catId)
         }
-        // Someone else's card stays as it was; one of the person's own cards keeps where it lives.
-        if accountId != movement?.accountId || accountIsMine != (movement?.accountSpace == "") {
-            m.accountId = accountId
-            m.accountSpace = accountId != nil && accountIsMine ? "" : nil
+        // Someone else's card stays as it was; otherwise the card picked, pointing to its space (seen
+        // from where the movement is now: a move points it from the new space).
+        if !keepsForeign {
+            let from = moving ? m.space : target
+            m.accountId = account?.id
+            m.accountSpace = account.flatMap { $0.space == from ? nil : $0.space }
         }
-        if m.kind == "expense" || m.kind == "saving" || m.kind == "withdrawal" { m.potId = potId } else { m.potId = nil }
-        let pot = m.potId.flatMap { id in allPots.first { $0.id == id && $0.space == m.space } }
+        if m.kind == "expense" || m.kind == "saving" || m.kind == "withdrawal" { m.potId = pot?.id } else { m.potId = nil }
         // The account chosen, or the first one the form showed; with one account, that one.
         m.potAccountId = pot.flatMap { p in p.potAccount(potAccountId, allAccounts) ?? p.accountItems(allAccounts).first?.id }
         m.occurredAt = date
         m.merchant = merchant.isEmpty ? nil : String(merchant.prefix(200))
         m.note = note.isEmpty ? nil : String(note.prefix(1000))
         m.needsReview = false
+        if moving {
+            Task {
+                do {
+                    try await sync.move(m, to: target)
+                    finish(nil)
+                } catch {
+                    m.update(from: before)
+                    moveFailed = true
+                }
+            }
+            return
+        }
         m.touch()
-        let needsCategory = movement == nil && categoryId == nil && kind == "expense" && AppSettings.autoCategory
+        let needsCategory = movement == nil && categoryUid == nil && kind == "expense" && AppSettings.autoCategory
         finish(movement == nil ? m : nil)
         // Nothing chosen: the same steps as an Apple Pay payment (history, then Apple Intelligence or the
-        // hosted model if the person turned it on). Sure: it is set with ✨; otherwise it waits in «Por revisar».
+        // hosted model if the person turned it on). Sure, in its own space: it is set with ✨; otherwise
+        // it waits in «Por revisar» with that category first.
         if needsCategory {
-            let space = m.space
             Task {
-                let decision = await Smart.categorize(m.dto, brain: Smart.brain(context, space: space))
+                let decision = await Smart.categorize(m.dto, brain: Smart.everywhere(context))
                 guard m.categoryId == nil else { return }
-                if decision.band == .act, let id = decision.categoryId {
+                let (space, id) = decision.categoryId.map(Placement.split) ?? ("", "")
+                if decision.band == .act, decision.categoryId != nil, space == m.space {
                     m.categoryId = id
                     m.categoryAuto = 1
                     m.touch()
                     try? context.save()
                     await sync.sync()
-                } else if let id = Smart.suggestion(decision) {
-                    // Not sure enough: it waits in «Por revisar» with this category first.
-                    m.suggestedCategoryId = id
+                } else if let uid = Smart.suggestion(decision) {
+                    m.suggestedCategoryId = uid
                     try? context.save()
                 }
             }
@@ -454,14 +472,15 @@ struct MovementForm: View {
 
     /// While typing the merchant of a new expense: if the history is sure, its category is selected.
     private func preselect() {
-        guard movement == nil, kind == "expense", AppSettings.autoCategory, categoryId == nil || autoPicked, let brain else { return }
-        let d = brain.model.decide(brain.calibration, DecisionState(merchant: merchant, card: nil, amountMinor: nil, currency: currency))
+        guard movement == nil, kind == "expense", AppSettings.autoCategory, categoryUid == nil || autoPicked, let brain else { return }
+        let d = brain.decide(DecisionState(merchant: merchant, card: nil, amountMinor: nil, currency: currency))
+        let f = fixed
         withAnimation(.snappy) {
-            if d.band == .act, let id = d.categoryId, brain.category(id) != nil {
-                categoryId = id
+            if d.band == .act, let c = brain.category(d.categoryId), f == nil || c.space == f {
+                categoryUid = c.uid
                 autoPicked = true
             } else if autoPicked {
-                categoryId = nil
+                categoryUid = nil
                 autoPicked = false
             }
         }
@@ -477,8 +496,8 @@ struct MovementForm: View {
             dismiss()
         } else {
             // The «Anotar» tab: clear it for next time and let the tab bar take the person back.
-            amount = ""; merchant = ""; note = ""; categoryId = nil; autoPicked = false; date = Date(); potId = nil
-            chosenSpace = nil; spacePicked = false; accountId = nil; accountIsMine = false
+            amount = ""; merchant = ""; note = ""; categoryUid = nil; autoPicked = false; date = Date(); potUid = nil
+            accountId = nil; keepsForeign = false
             if let new { onSaved?(new) }
         }
     }

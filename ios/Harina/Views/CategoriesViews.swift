@@ -41,6 +41,35 @@ enum CategoryStore {
     }
 }
 
+/// Every space's categories: «Tuyas», then one section per shared space (docs/design/shared-by-category.md).
+struct CategoriesPage: View {
+    var spaces = Spaces.all
+    /// Shown on top, for example right after creating a shared space.
+    var note: LocalizedStringKey?
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 12) {
+                if let note {
+                    Label(note, systemImage: "person.2.fill").font(.subheadline.weight(.semibold))
+                        .padding(12).frame(maxWidth: .infinity, alignment: .leading)
+                        .background(Theme.card, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                }
+                ForEach(spaces, id: \.self) { sp in
+                    if Spaces.multi {
+                        Text(verbatim: Spaces.isShared(sp) ? Spaces.sharedTitle(sp) : L("categories.yours"))
+                            .font(.headline).padding(.top, 8)
+                    }
+                    CategoriesGrid().environment(\.harinaSpace, sp)
+                }
+            }
+            .padding(16)
+        }
+        .background(Theme.background)
+        .navigationTitle("categories.title")
+    }
+}
+
 /// Grid of suggestions and custom categories: tap to turn on or off, hold to edit.
 struct CategoriesGrid: View {
     @Environment(\.modelContext) private var context
@@ -50,8 +79,23 @@ struct CategoriesGrid: View {
     private var all: [CategoryItem] { everything.inSpace(Spaces.valid(space)) }
     @State private var editing: CategoryItem?
     @State private var creating = false
+    @State private var sharing: CategoryItem?
 
     private let columns = [GridItem(.adaptive(minimum: 96), spacing: 10)]
+    /// A shared space starts without categories and offers only these (docs/design/shared-by-category.md).
+    private static let sharedKeys: Set<String> = ["groceries", "home", "utilities", "pets"]
+    private var isShared: Bool { Spaces.isShared(Spaces.valid(space)) }
+    private var suggestions: [SuggestedCategory] {
+        isShared ? CategoryCatalog.all.filter { Self.sharedKeys.contains($0.key) || active($0) != nil } : CategoryCatalog.all
+    }
+
+    /// A personal category can be shared while a shared space has nothing with its name.
+    private func canShare(_ c: CategoryItem) -> Bool {
+        guard !isShared, sync.isLinked else { return false }
+        return Spaces.shared.contains { sp in
+            !everything.contains { $0.space == sp.id && !$0.deleted && ($0.id == c.id || MerchantKey.normalize($0.displayName) == MerchantKey.normalize(c.displayName)) }
+        }
+    }
 
     private var custom: [CategoryItem] {
         all.filter { !$0.deleted && CategoryCatalog.suggestion($0.key) == nil }.sorted { $0.displayName < $1.displayName }
@@ -64,7 +108,7 @@ struct CategoriesGrid: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             LazyVGrid(columns: columns, spacing: 10) {
-                ForEach(CategoryCatalog.all, id: \.key) { s in
+                ForEach(suggestions, id: \.key) { s in
                     let item = active(s)
                     cell(look: item.map { Looks.of($0) } ?? Looks.of(s),
                          name: item?.displayName ?? L("category." + s.key),
@@ -75,6 +119,9 @@ struct CategoriesGrid: View {
                     .contextMenu {
                         if let item {
                             Button { editing = item } label: { Label("categories.edit", systemImage: "pencil") }
+                            if canShare(item) {
+                                Button { sharing = item } label: { Label("categories.share", systemImage: "person.2") }
+                            }
                         }
                     }
                 }
@@ -82,6 +129,9 @@ struct CategoriesGrid: View {
                     cell(look: Looks.of(c), name: c.displayName, on: true) { editing = c }
                         .contextMenu {
                             Button { editing = c } label: { Label("categories.edit", systemImage: "pencil") }
+                            if canShare(c) {
+                                Button { sharing = c } label: { Label("categories.share", systemImage: "person.2") }
+                            }
                             Button(role: .destructive) { CategoryStore.delete(c, context) } label: { Label("form.delete", systemImage: "trash") }
                         }
                 }
@@ -97,8 +147,13 @@ struct CategoriesGrid: View {
                 }
                 .buttonStyle(.plain)
             }
-            Text("categories.hint").font(.footnote).foregroundStyle(.secondary)
+            if isShared && all.allSatisfy(\.deleted) {
+                Text("categories.sharedEmpty").font(.footnote).foregroundStyle(.secondary)
+            }
+            Text(isShared ? "categories.sharedHint" : sync.isLinked && !Spaces.shared.isEmpty ? "categories.shareHint" : "categories.hint")
+                .font(.footnote).foregroundStyle(.secondary)
         }
+        .sheet(item: $sharing) { ShareCategorySheet(category: $0).environmentObject(sync) }
         .sheet(item: $editing) { CategoryEditor(category: $0).environmentObject(sync).environment(\.harinaSpace, Spaces.valid(space)) }
         .sheet(isPresented: $creating) { CategoryEditor(category: nil).environmentObject(sync).environment(\.harinaSpace, Spaces.valid(space)) }
     }
@@ -237,5 +292,82 @@ struct CategoryEditor: View {
         try? context.save()
         Task { await sync.sync() }
         dismiss()
+    }
+}
+
+/// Shares one of the person's categories with a shared space (docs/design/shared-by-category.md): a new
+/// shared one (the default, the person's stays as it is) or this one with its past movements.
+struct ShareCategorySheet: View {
+    let category: CategoryItem
+    @Environment(\.dismiss) private var dismiss
+    @EnvironmentObject private var sync: SyncService
+    @Query(filter: #Predicate<Movement> { $0.deleted == false }) private var movements: [Movement]
+    @State private var space = Spaces.shared.first.map { Spaces.local($0.id) } ?? ""
+    @State private var history = false
+    @State private var working = false
+    @State private var failed = false
+
+    /// What moves with «con su historia»: its movements, except those paid from a pot.
+    private var count: Int {
+        movements.filter { $0.space == category.space && $0.categoryId == category.id && $0.potId == nil }.count
+    }
+
+    var body: some View {
+        let name = category.displayName
+        let others = Spaces.others(space)
+        NavigationStack {
+            Form {
+                if Spaces.shared.count > 1 {
+                    Picker("categories.shareWhere", selection: $space) {
+                        ForEach(Spaces.shared, id: \.id) { Text(verbatim: Spaces.name(Spaces.local($0.id))).tag(Spaces.local($0.id)) }
+                    }
+                }
+                Section {
+                    choice(String(format: L("categories.shareNew"), name), hint: String(format: L("categories.shareNewHint"), others), on: !history) { history = false }
+                    if count > 0 {
+                        choice(count == 1 ? String(format: L("categories.shareHistoryOne"), name) : String(format: L("categories.shareHistory"), name, count),
+                               hint: String(format: L("categories.shareHistoryHint"), others), on: history) { history = true }
+                    }
+                }
+                Section {
+                    Button {
+                        working = true
+                        Task {
+                            do {
+                                try await sync.shareCategory(category.id, to: space, history: history)
+                                dismiss()
+                            } catch {
+                                failed = true
+                            }
+                            working = false
+                        }
+                    } label: {
+                        Label("categories.share", systemImage: "person.2.fill").frame(maxWidth: .infinity)
+                    }
+                    .disabled(working || space.isEmpty)
+                }
+            }
+            .navigationTitle(Text(verbatim: String(format: L("categories.shareTitle"), name)))
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("app.cancel") { dismiss() } }
+            }
+            .alert("spaces.failed", isPresented: $failed) {}
+        }
+        .presentationDetents([.medium, .large])
+    }
+
+    private func choice(_ title: String, hint: String, on: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(alignment: .top, spacing: 12) {
+                Image(systemName: on ? "checkmark.circle.fill" : "circle")
+                    .foregroundStyle(on ? Color(hex: 0xFF6A4D) : Color.secondary)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(verbatim: title).font(.body.weight(.semibold)).foregroundStyle(.primary)
+                    Text(verbatim: hint).font(.footnote).foregroundStyle(.secondary)
+                }
+            }
+        }
+        .accessibilityAddTraits(on ? .isSelected : [])
     }
 }

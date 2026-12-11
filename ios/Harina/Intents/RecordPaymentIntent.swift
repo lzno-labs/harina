@@ -43,27 +43,26 @@ struct RecordPaymentIntent: AppIntent {
         let account = Self.account(forCard: card, in: context)
         var dto = PaymentCapture.movement(merchant: merchant, amountText: amount, card: card, accountId: account?.id,
                                           defaultCurrency: AppSettings.defaultCurrency)
-        // A personal card at a merchant that went to a shared space last time lands there, still
-        // charged to the card (docs/design/one-view.md, docs/adr/0009-money-across-spaces.md). Never
-        // before the person saw, once, who sees that space.
+        // docs/design/shared-by-category.md: the payment lands in the card's space and stays private
+        // until it has a category; a shared card keeps it in its space, and a shared category the model
+        // is sure about (a higher bar) takes it there, still charged to the card.
         let cardSpace = account?.space ?? ""
-        let history = ((try? context.fetch(FetchDescriptor<Movement>(predicate: #Predicate { $0.deleted == false }))) ?? []).map(\.dto)
-        let learned = CrossSpace.suggestSpace(history, merchant: dto.merchant).map { Spaces.local($0) }
-        let space = learned.flatMap { l in
-            cardSpace.isEmpty && account != nil && Spaces.isShared(l) && !SharedOnce.needed(l) ? l : nil
-        } ?? cardSpace
+        let only: String? = Spaces.isShared(cardSpace) ? cardSpace : nil
+        var space = cardSpace
         dto.space_id = Spaces.wire(space)
-        if space != cardSpace { dto.account_space_id = Spaces.personalId }
         // Decision model, well-known merchants and Apple Intelligence (docs/design/apple-intelligence.md):
         // only acts when it is sure.
         var autoCategory: CategoryItem?
-        let brain = Smart.brain(context, space: space)
+        let brain = Smart.everywhere(context, only: only)
         let decision = AppSettings.autoCategory && dto.needs_review == 0
             ? await Smart.categorize(dto, brain: brain)
-            : brain.model.decide(brain.calibration, DecisionState(dto))
+            : brain.decide(DecisionState(dto))
         if AppSettings.autoCategory, dto.needs_review == 0, decision.band == .act,
-           let id = decision.categoryId, let c = brain.categories.first(where: { $0.id == id }) {
-            dto.category_id = id
+           let c = brain.category(decision.categoryId), !SharedOnce.needed(c.space) {
+            space = CrossSpace.movementSpace(account: account == nil ? nil : cardSpace, category: c.space, current: cardSpace, isShared: Spaces.isShared)
+            dto.space_id = Spaces.wire(space)
+            if account != nil, space != cardSpace { dto.account_space_id = cardSpace.isEmpty ? Spaces.personalId : cardSpace }
+            dto.category_id = c.id
             dto.category_auto = 1
             autoCategory = c
         }
@@ -89,8 +88,8 @@ struct RecordPaymentIntent: AppIntent {
         if dto.needs_review == 1 {
             await PaymentNotifier.askReview(for: dto)
         } else if autoCategory == nil {
-            let ranked = decision.ranked.compactMap { r in brain.categories.first { $0.id == r.id } }
-            let rest = brain.categories.filter { c in !ranked.contains { $0.id == c.id } }.sorted { $0.displayName < $1.displayName }
+            let ranked = decision.ranked.compactMap { r in brain.category(r.id) }
+            let rest = brain.categories.filter { c in !ranked.contains { $0.uid == c.uid } }.sorted(by: Smart.order)
             await PaymentNotifier.askCategory(for: dto, ranked: ranked + rest)
         }
         let money = Formatting.money(dto.amount_minor, dto.currency)

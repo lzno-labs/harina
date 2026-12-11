@@ -551,6 +551,15 @@ enum Spaces {
     }
     /// The server's members of a space.
     static func members(_ local: String) -> [SpaceInfo.Member] { info(local)?.members ?? [] }
+    /// «Ana», or «Ana y Luis»: everyone else in a space.
+    static func others(_ local: String) -> String {
+        members(local).filter { !$0.me }.map { $0.name ?? L("spaces.someone") }.formatted(.list(type: .and))
+    }
+    /// «Compartidas con Ana», or «Compartidas en Casa» while nobody else is in it (docs/design/shared-by-category.md).
+    static func sharedTitle(_ local: String) -> String {
+        let names = others(local)
+        return names.isEmpty ? String(format: L("categories.sharedIn"), name(local)) : String(format: L("categories.sharedWith"), names)
+    }
 
     /// "Ana" for a movement someone else added in a shared space.
     static func addedBy(_ m: Movement) -> String? {
