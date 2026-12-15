@@ -161,6 +161,19 @@ enum Demo {
         pending.suggestedCategoryId = Spaces.uid("", "default-food")
         context.insert(pending)
         try? context.save()
+        // Like a sync or a tap: one saved change a second, so the check sees what each save costs.
+        Task { @MainActor in
+            try? await Task.sleep(for: .seconds(4))
+            let main = container.mainContext
+            for i in 0..<12 {
+                if let m = try? main.fetch(FetchDescriptor<Movement>(predicate: #Predicate { $0.id == "demo-s-1" })).first {
+                    m.note = "\(i)"
+                    m.touch()
+                    try? main.save()
+                }
+                try? await Task.sleep(for: .seconds(1))
+            }
+        }
     }
 }
 
