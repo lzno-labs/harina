@@ -504,10 +504,23 @@ enum AppSettings {
 /// Spaces on the iPhone (docs/design/people-and-spaces.md). Locally "" is the personal space, so data
 /// captured before linking needs no rewrite; shared spaces use their server id.
 enum Spaces {
+    /// Read on almost every row of every screen: decoded once, not from UserDefaults on each read.
     static var list: [SpaceInfo] {
-        get { (AppSettings.defaults.data(forKey: "spaces")).flatMap { try? JSONDecoder().decode([SpaceInfo].self, from: $0) } ?? [] }
-        set { AppSettings.defaults.set(try? JSONEncoder().encode(newValue), forKey: "spaces") }
+        get {
+            listLock.lock(); defer { listLock.unlock() }
+            if let listCache { return listCache }
+            let decoded = AppSettings.defaults.data(forKey: "spaces").flatMap { try? JSONDecoder().decode([SpaceInfo].self, from: $0) } ?? []
+            listCache = decoded
+            return decoded
+        }
+        set {
+            listLock.lock(); defer { listLock.unlock() }
+            listCache = newValue
+            AppSettings.defaults.set(try? JSONEncoder().encode(newValue), forKey: "spaces")
+        }
     }
+    private static let listLock = NSLock()
+    nonisolated(unsafe) private static var listCache: [SpaceInfo]?
     static var personalId: String? { list.first(where: \.isPersonal)?.id }
 
     /// Server space id to local ("" for personal or none).
