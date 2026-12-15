@@ -3,7 +3,7 @@ import Foundation
 import HarinaKit
 import SwiftData
 
-enum SyncError: Error {
+enum SyncError: Error, Equatable {
     case notLinked, unauthorized, server(Int), invalidLinkCode, signupClosed, needsConnection
 }
 
@@ -23,7 +23,7 @@ final class SyncService: ObservableObject {
     /// iPhone, marked to send, until they are fixed or deleted.
     @Published private(set) var rejected: [RejectedChange] = []
 
-    struct Me: Decodable, Sendable {
+    struct Me: Decodable, Equatable, Sendable {
         let id: String
         let name: String?
         let hasPasskey: Bool
@@ -104,7 +104,7 @@ final class SyncService: ObservableObject {
         AppSettings.serverURL = nil
         AppSettings.lastSeq = 0
         me = nil
-        rejected = []
+        if !rejected.isEmpty { rejected = [] }
         adoptSpaces([])
     }
 
@@ -131,7 +131,8 @@ final class SyncService: ObservableObject {
     /// Who this iPhone is signed in as; nil while offline.
     func refreshMe() async {
         guard isLinked, let data = try? await request("/api/me", timeout: 10) else { return }
-        me = try? JSONDecoder().decode(Me.self, from: data)
+        let new = try? JSONDecoder().decode(Me.self, from: data)
+        if new != me { me = new }
     }
 
     // MARK: passkeys in the app (docs/adr/0007-passkeys-in-the-app.md)
@@ -216,11 +217,11 @@ final class SyncService: ObservableObject {
             try await pullAll()
             await Reminders.reschedule()
             lastSync = Date()
-            lastError = nil
+            if lastError != nil { lastError = nil }
         } catch let e as SyncError {
-            lastError = e
+            if lastError != e { lastError = e }
         } catch {
-            lastError = .server(0) // offline or timeout: everything stays queued locally
+            if lastError != .server(0) { lastError = .server(0) } // offline or timeout: everything stays queued locally
         }
     }
 
@@ -259,7 +260,7 @@ final class SyncService: ObservableObject {
                               plan_lines: plan.map(\.dto), yearly_expenses: yearly.map(\.dto),
                               fixed_choices: choices.map(\.dto)).clipped()
         guard !all.isEmpty else {
-            rejected = []
+            if !rejected.isEmpty { rejected = [] }
             return
         }
         // At most 400 records per push (the server takes 500). `partial`: the server saves what is
@@ -272,7 +273,7 @@ final class SyncService: ObservableObject {
             refused += res.rejected ?? []
         }
         try context.save()
-        rejected = refused
+        if !(rejected.isEmpty && refused.isEmpty) { rejected = refused }
     }
 
     private func pullAll() async throws {
@@ -456,8 +457,9 @@ extension SyncService {
     func adoptSpaces(_ new: [SpaceInfo]) {
         let before = Set(Spaces.list.map(\.id))
         let rowsUsedPersonalId = Spaces.personalId == nil && !new.isEmpty
-        Spaces.list = new
-        spaces = new
+        // Only a real change is published: each publish rebuilds every screen that observes this service.
+        if Spaces.list != new { Spaces.list = new }
+        if spaces != new { spaces = new }
         let ids = Set(new.filter { !$0.isPersonal }.map(\.id))
         if !before.isEmpty, !Set(new.map(\.id)).subtracting(before).isEmpty { AppSettings.lastSeq = 0 }
         if rowsUsedPersonalId { AppSettings.lastSeq = 0 }

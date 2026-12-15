@@ -485,7 +485,8 @@ struct FirstCaptureView: View {
     let movement: Movement
     @Environment(\.modelContext) private var context
     @Environment(\.dismiss) private var dismiss
-    @EnvironmentObject private var sync: SyncService
+    /// Only to call sync(): observing SyncService would rebuild this view on every sync step.
+    private var sync: SyncService { SyncService.shared }
     @Query(filter: #Predicate<CategoryItem> { $0.deleted == false }) private var allCategories: [CategoryItem]
     @Environment(\.harinaSpace) private var spaceC
     private var categories: [CategoryItem] { allCategories.inSpace(Spaces.valid(spaceC)) }
@@ -531,7 +532,8 @@ struct FirstWeekCard: View {
     @Query(filter: #Predicate<Movement> { $0.source == "apple_pay" && $0.deleted == false }) private var captured: [Movement]
     @AppStorage("watchCheck") private var watchCheck = ""
     @AppStorage("firstWeekHidden") private var hidden = false
-    @EnvironmentObject private var sync: SyncService
+    /// Only to call sync(): observing SyncService would rebuild this view on every sync step.
+    private var sync: SyncService { SyncService.shared }
     @Query(filter: #Predicate<AccountItem> { $0.deleted == false && $0.space == "" }) private var myAccounts: [AccountItem]
     @Query(filter: #Predicate<PlanLineItem> { $0.deleted == false && $0.space == "" }) private var myLines: [PlanLineItem]
 

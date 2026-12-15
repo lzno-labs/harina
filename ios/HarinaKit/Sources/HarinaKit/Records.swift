@@ -360,7 +360,42 @@ public enum ISODate {
     nonisolated(unsafe) static let plain = ISO8601DateFormatter()
 
     public static func string(_ date: Date) -> String { withFraction.string(from: date) }
-    public static func date(_ text: String) -> Date? { withFraction.date(from: text) ?? plain.date(from: text) }
+    /// Every screen reads every movement's date: the two shapes harina writes ("…T12:00:00.000Z" and
+    /// "…T12:00:00Z") are read by hand, many times faster than ISO8601DateFormatter; others go to it.
+    public static func date(_ text: String) -> Date? {
+        utc(text) ?? withFraction.date(from: text) ?? plain.date(from: text)
+    }
+
+    static func utc(_ text: String) -> Date? {
+        var u = text.utf8.makeIterator()
+        var b = [UInt8](); b.reserveCapacity(24)
+        while let c = u.next() { b.append(c); if b.count > 24 { return nil } }
+        guard b.count == 20 || b.count == 24, b[b.count - 1] == UInt8(ascii: "Z"), b[4] == UInt8(ascii: "-"),
+              b[7] == UInt8(ascii: "-"), b[10] == UInt8(ascii: "T"), b[13] == UInt8(ascii: ":"), b[16] == UInt8(ascii: ":"),
+              b.count == 20 || b[19] == UInt8(ascii: ".") else { return nil }
+        func num(_ from: Int, _ to: Int) -> Int? {
+            var n = 0
+            for i in from..<to {
+                let d = Int(b[i]) - 48
+                guard d >= 0 && d <= 9 else { return nil }
+                n = n * 10 + d
+            }
+            return n
+        }
+        guard let y = num(0, 4), let mo = num(5, 7), let d = num(8, 10), let h = num(11, 13), let mi = num(14, 16), let s = num(17, 19),
+              (1...12).contains(mo), (1...31).contains(d), h < 24, mi < 60, s < 60 else { return nil }
+        let ms = b.count == 24 ? num(20, 23) : 0
+        guard let ms else { return nil }
+        // Days since 1970-01-01 of a proleptic Gregorian date (H. Hinnant's days_from_civil).
+        let yy = mo <= 2 ? y - 1 : y
+        let era = (yy >= 0 ? yy : yy - 399) / 400
+        let yoe = yy - era * 400
+        let doy = (153 * (mo + (mo > 2 ? -3 : 9)) + 2) / 5 + d - 1
+        let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy
+        let days = era * 146_097 + doe - 719_468
+        let millis = ((days * 24 + h) * 60 + mi) * 60_000 + s * 1000 + ms
+        return Date(timeIntervalSince1970: Double(millis) / 1000)
+    }
 
     /// The calendar day where the person is ("2026-11-20"), for goal dates. Not the UTC day: a date
     /// picked in the evening in Costa Rica is already the next day in UTC.

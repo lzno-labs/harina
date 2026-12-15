@@ -12,7 +12,8 @@ struct MovementForm: View {
     var onSaved: ((Movement) -> Void)? = nil
     @Environment(\.modelContext) private var context
     @Environment(\.dismiss) private var dismiss
-    @EnvironmentObject private var sync: SyncService
+    /// Only to call sync(): observing SyncService would rebuild this view on every sync step.
+    private var sync: SyncService { SyncService.shared }
     @Query(filter: #Predicate<CategoryItem> { $0.deleted == false }) private var allCategories: [CategoryItem]
     @Query(filter: #Predicate<AccountItem> { $0.deleted == false }) private var allAccounts: [AccountItem]
     @Query(filter: #Predicate<Movement> { $0.deleted == false }) private var allMovements: [Movement]
