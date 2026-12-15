@@ -143,7 +143,8 @@ struct MonthView: View {
     @Query(filter: #Predicate<CategoryItem> { $0.deleted == false }) private var allCategories: [CategoryItem]
     @Environment(\.harinaSpace) private var spaceC
     private var categories: [CategoryItem] { allCategories.inSpace(Spaces.valid(spaceC)) }
-    @EnvironmentObject private var sync: SyncService
+    /// Only to call sync(): observing SyncService would rebuild this view on every sync step.
+    private var sync: SyncService { SyncService.shared }
     @Query(filter: #Predicate<PlanLineItem> { $0.deleted == false }) private var allLines: [PlanLineItem]
     @Query(filter: #Predicate<YearlyItem> { $0.deleted == false }) private var allYearly: [YearlyItem]
     @Query(filter: #Predicate<FixedChoiceItem> { $0.deleted == false }) private var allChoices: [FixedChoiceItem]
@@ -666,7 +667,8 @@ private struct MovementEditing: ViewModifier {
     @Binding var editing: Movement?
     @Binding var deleting: Movement?
     @Environment(\.modelContext) private var context
-    @EnvironmentObject private var sync: SyncService
+    /// Only to call sync(): observing SyncService would rebuild this view on every sync step.
+    private var sync: SyncService { SyncService.shared }
 
     func body(content: Content) -> some View {
         content
@@ -829,7 +831,8 @@ struct ReviewView: View {
     @Environment(\.harinaSpace) private var spaceM
     private var movements: [Movement] { Spaces.valid(spaceM).isEmpty ? allMovements : allMovements.inSpace(Spaces.valid(spaceM)) }
     @Query(filter: #Predicate<CategoryItem> { $0.deleted == false }) private var allCategories: [CategoryItem]
-    @EnvironmentObject private var sync: SyncService
+    /// Only to call sync(): observing SyncService would rebuild this view on every sync step.
+    private var sync: SyncService { SyncService.shared }
     @State private var moveFailed = false
     @State private var pendingShared: CategoryItem?
     @State private var pendingMovement: Movement?

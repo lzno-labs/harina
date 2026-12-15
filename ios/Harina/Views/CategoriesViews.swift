@@ -73,7 +73,8 @@ struct CategoriesPage: View {
 /// Grid of suggestions and custom categories: tap to turn on or off, hold to edit.
 struct CategoriesGrid: View {
     @Environment(\.modelContext) private var context
-    @EnvironmentObject private var sync: SyncService
+    /// Only to call sync(): observing SyncService would rebuild this view on every sync step.
+    private var sync: SyncService { SyncService.shared }
     @Query private var everything: [CategoryItem]
     @Environment(\.harinaSpace) private var space
     private var all: [CategoryItem] { everything.inSpace(Spaces.valid(space)) }
@@ -191,7 +192,8 @@ struct CategoryEditor: View {
     let category: CategoryItem?
     @Environment(\.modelContext) private var context
     @Environment(\.dismiss) private var dismiss
-    @EnvironmentObject private var sync: SyncService
+    /// Only to call sync(): observing SyncService would rebuild this view on every sync step.
+    private var sync: SyncService { SyncService.shared }
     @Environment(\.harinaSpace) private var space
     @State private var name = ""
     @State private var icon: String?
@@ -300,7 +302,8 @@ struct CategoryEditor: View {
 struct ShareCategorySheet: View {
     let category: CategoryItem
     @Environment(\.dismiss) private var dismiss
-    @EnvironmentObject private var sync: SyncService
+    /// Only to call sync(): observing SyncService would rebuild this view on every sync step.
+    private var sync: SyncService { SyncService.shared }
     @Query(filter: #Predicate<Movement> { $0.deleted == false }) private var movements: [Movement]
     @State private var space = Spaces.shared.first.map { Spaces.local($0.id) } ?? ""
     @State private var history = false
