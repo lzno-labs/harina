@@ -1,0 +1,35 @@
+# Opens every screen of the iPhone app with a household-sized demo (two spaces, months of history) and
+# fails if the app stays busy when it should be idle: the kind of hang the watchdog ends as a crash.
+# Made-up data only; no secrets. The samples and screenshots are kept as an artifact for 14 days.
+name: hang-check
+
+on:
+  workflow_dispatch:
+  push:
+    branches: ["claude/hang-*"]
+
+permissions:
+  contents: read
+
+jobs:
+  hang:
+    runs-on: xcode-27
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - name: Generate the Xcode project
+        run: brew install xcodegen && cd ios && xcodegen
+      - name: Build for the simulator (unsigned)
+        run: |
+          cd ios
+          xcodebuild -project Harina.xcodeproj -scheme Harina \
+            -destination 'generic/platform=iOS Simulator' -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO build | tail -20
+      - name: Open every screen and look for a busy main thread
+        run: ios/scripts/hang-check.sh ios/build/Build/Products/Debug-iphonesimulator/harina.app hang
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: hang-check
+          path: hang
+          retention-days: 14
