@@ -60,7 +60,7 @@ PY
 )
   echo "$name: ${launched}s to sample, main thread busy ${busy} ms, ${cpu}% CPU after"
   echo "--- $name: heaviest frames on top of the stacks"
-  awk '/Sort by top of stack/,0' "$out/$name.sample.txt" | head -25
+  awk '/Sort by top of stack/,0' "$out/$name.sample.txt" | head -25 || true
   if [ "$cpu" -gt 50 ]; then
     status=1
     echo "::error::$name keeps the CPU busy (${cpu}%) after the saves"
